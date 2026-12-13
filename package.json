@@ -1,0 +1,39 @@
+{
+  "name": "indian-telecom-voice-agent",
+  "version": "1.0.0",
+  "description": "Real-time AI voice calling agent for Indian telecom customer support using LiveKit, Groq/LangChain.js, and Supabase pgvector",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "agent": "node agent/worker.js dev",
+    "ingest": "node ingest/ingest.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@langchain/core": "^1.0.0",
+    "@langchain/openai": "^1.8.8",
+    "@livekit/agents": "^1.12.0",
+    "@livekit/agents-plugin-silero": "^1.12.0",
+    "@supabase/supabase-js": "^2.49.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "livekit-server-sdk": "^2.20.2",
+    "pdf-parse": "^1.1.1",
+    "pino": "^9.6.0",
+    "ws": "^8.18.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0",
+    "vitest": "^3.0.8"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,144 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const optionalString = z.string().trim().optional().default('');
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+  LIVEKIT_URL: z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL'),
+  LIVEKIT_API_KEY: z.string().min(1, 'LIVEKIT_API_KEY is required'),
+  LIVEKIT_API_SECRET: z.string().min(1, 'LIVEKIT_API_SECRET is required'),
+
+  LLM_PROVIDER: z.enum(['groq', 'xai']).default('groq'),
+  GROQ_API_KEY: optionalString,
+  GROQ_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
+  LLM_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
+  XAI_API_KEY: optionalString,
+  XAI_MODEL: z.string().trim().min(1).default('grok-3-mini'),
+
+  STT_PROVIDER: z.enum(['livekit', 'deepgram', 'openai', 'groq']).default('livekit'),
+  STT_API_KEY: optionalString,
+  STT_MODEL: z.string().trim().min(1).default('deepgram/nova-3:en'),
+
+  TTS_PROVIDER: z.enum(['livekit', 'cartesia', 'elevenlabs', 'openai']).default('livekit'),
+  TTS_API_KEY: optionalString,
+  TTS_VOICE_ID: z.string().trim().min(1).default('cartesia/sonic-3:9626c31c-bec5-4cca-baa8-f8ba9e84c8bc'),
+
+  EMBEDDING_PROVIDER: z.enum(['local', 'openai', 'huggingface']).default('local'),
+  EMBEDDING_API_KEY: optionalString,
+  EMBEDDING_MODEL: z.string().trim().min(1).default('Xenova/bge-small-en-v1.5'),
+  EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().default(384),
+
+  SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL'),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required'),
+
+  RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
+  CHUNK_MIN_WORDS: z.coerce.number().int().min(50).max(500).default(150),
+  CHUNK_MAX_WORDS: z.coerce.number().int().min(100).max(1000).default(350),
+});
+
+/**
+ * Validates environment variables and returns a frozen typed config object.
+ * Throws a descriptive Error if any required variable is missing or malformed.
+ */
+export function loadConfig(env = process.env) {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `  - ${issue.path.join('.') || 'env'}: ${issue.message}`)
+      .join('\n');
+    throw new Error(`Invalid environment configuration:\n${details}`);
+  }
+
+  const data = parsed.data;
+  const missingProviderKeys = [];
+
+  if (data.LLM_PROVIDER === 'groq' && !data.GROQ_API_KEY) {
+    missingProviderKeys.push('  - GROQ_API_KEY: required when LLM_PROVIDER=groq');
+  }
+  if (data.LLM_PROVIDER === 'xai' && !data.XAI_API_KEY) {
+    missingProviderKeys.push('  - XAI_API_KEY: required when LLM_PROVIDER=xai');
+  }
+  if (data.STT_PROVIDER !== 'livekit' && !data.STT_API_KEY) {
+    missingProviderKeys.push(`  - STT_API_KEY: required when STT_PROVIDER=${data.STT_PROVIDER}`);
+  }
+  if (data.TTS_PROVIDER !== 'livekit' && !data.TTS_API_KEY) {
+    missingProviderKeys.push(`  - TTS_API_KEY: required when TTS_PROVIDER=${data.TTS_PROVIDER}`);
+  }
+  if (data.EMBEDDING_PROVIDER !== 'local' && !data.EMBEDDING_API_KEY) {
+    missingProviderKeys.push(
+      `  - EMBEDDING_API_KEY: required when EMBEDDING_PROVIDER=${data.EMBEDDING_PROVIDER}`
+    );
+  }
+  if (data.CHUNK_MIN_WORDS >= data.CHUNK_MAX_WORDS) {
+    missingProviderKeys.push('  - CHUNK_MIN_WORDS must be less than CHUNK_MAX_WORDS');
+  }
+
+  if (missingProviderKeys.length > 0) {
+    throw new Error(`Invalid environment configuration:\n${missingProviderKeys.join('\n')}`);
+  }
+
+  const isXai = data.LLM_PROVIDER === 'xai';
+
+  return Object.freeze({
+    nodeEnv: data.NODE_ENV,
+    port: data.PORT,
+    corsOrigin: data.CORS_ORIGIN,
+    logLevel: data.LOG_LEVEL,
+    livekit: Object.freeze({
+      url: data.LIVEKIT_URL,
+      apiKey: data.LIVEKIT_API_KEY,
+      apiSecret: data.LIVEKIT_API_SECRET,
+    }),
+    llm: Object.freeze({
+      provider: data.LLM_PROVIDER,
+      apiKey: isXai ? data.XAI_API_KEY : data.GROQ_API_KEY,
+      model: isXai ? data.XAI_MODEL : data.GROQ_MODEL,
+      baseUrl: isXai ? 'https://api.x.ai/v1' : data.LLM_BASE_URL,
+    }),
+    stt: Object.freeze({
+      provider: data.STT_PROVIDER,
+      apiKey: data.STT_API_KEY,
+      model: data.STT_MODEL,
+    }),
+    tts: Object.freeze({
+      provider: data.TTS_PROVIDER,
+      apiKey: data.TTS_API_KEY,
+      voiceId: data.TTS_VOICE_ID,
+    }),
+    embeddings: Object.freeze({
+      provider: data.EMBEDDING_PROVIDER,
+      apiKey: data.EMBEDDING_API_KEY,
+      model: data.EMBEDDING_MODEL,
+      dimensions: data.EMBEDDING_DIMENSIONS,
+    }),
+    supabase: Object.freeze({
+      url: data.SUPABASE_URL,
+      serviceRoleKey: data.SUPABASE_SERVICE_ROLE_KEY,
+    }),
+    rag: Object.freeze({
+      retrievalTopK: data.RETRIEVAL_TOP_K,
+      chunkMinWords: data.CHUNK_MIN_WORDS,
+      chunkMaxWords: data.CHUNK_MAX_WORDS,
+    }),
+  });
+}
+
+let cachedConfig = null;
+
+export function getConfig() {
+  if (!cachedConfig) {
+    cachedConfig = loadConfig();
+  }
+  return cachedConfig;
+}
+
+export function resetConfigCache() {
+  cachedConfig = null;
+}
+
+export default getConfig;
