@@ -12,6 +12,7 @@ const baseEnv = {
   GROQ_API_KEY: 'groq_key',
   SUPABASE_URL: 'https://example.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: 'sb_role',
+  ADMIN_API_KEY: 'admin_test_key_at_least_32_characters_long',
 };
 
 describe('Phase 1 config flags', () => {
@@ -37,9 +38,10 @@ describe('Phase 1 config flags', () => {
     expect(custom.viteApiUrl).toBe('https://api.example.com');
   });
 
-  it('fails fast on invalid VITE_API_URL or TURN_END_SILENCE_MS', () => {
+  it('fails fast on invalid VITE_API_URL, TURN_END_SILENCE_MS, or short ADMIN_API_KEY', () => {
     expect(() => loadConfig({ ...baseEnv, VITE_API_URL: 'not-a-url' })).toThrow(/VITE_API_URL/);
     expect(() => loadConfig({ ...baseEnv, TURN_END_SILENCE_MS: '20' })).toThrow(/TURN_END_SILENCE_MS/);
+    expect(() => loadConfig({ ...baseEnv, ADMIN_API_KEY: 'too-short' })).toThrow(/ADMIN_API_KEY/);
   });
 });
 

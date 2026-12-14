@@ -4,9 +4,12 @@ Real-time browser-to-AI voice customer-support agent built with React, Express, 
 
 ## Architecture
 
-- **Frontend (`client/`):** React.js (JavaScript, Vite) using `@livekit/components-react` for WebRTC audio, mic toggle, optimistic `"Thinking..."` / `"Speaking..."` indicators, live partial user transcripts, and knowledge-base `SourceBadge` pills.
-- **API Server (`server/`):** Node.js 20+ Express server (ES modules) providing rate-limited LiveKit token minting (`POST /api/token`), Supabase health checks (`GET /api/health`), and read-only ticket lookup (`GET /api/tickets/:id`).
-- **Voice Worker (`agent/`):** LiveKit Agents worker (`@livekit/agents`) using Silero VAD (`@livekit/agents-plugin-silero`), configurable STT/TTS adapters (`livekit` Inference default), sentence-boundary streaming, VAD barge-in interruption, and per-turn latency instrumentation.
+- **Frontend (`client/`):** React.js (JavaScript, Vite) with React Router (`react-router-dom`) two-column sidebar dashboard:
+  - **Test Agent (`/test`):** LiveKit WebRTC browser call with mic toggle, `"Thinking..."` / `"Speaking..."` indicators, live partial transcripts, and `SourceBadge` pills.
+  - **Outbound Calls (`/outbound`):** Admin-protected SIP outbound calling form with client/server E.164 validation, fixed call purpose selector, consent gate, 2-second status polling, and DND notice.
+  - **Transcripts (`/transcripts`, `/transcripts/:id`):** Searchable, filterable, 20-per-page call history and turn-by-turn detail view with latency labels, `SourceBadge` citations, **Copy transcript**, and **Download .txt**.
+- **API Server (`server/`):** Node.js 20+ Express server (ES modules) providing rate-limited LiveKit token minting (`POST /api/token`), Supabase health checks (`GET /api/health`), ticket lookup (`GET /api/tickets/:id`), and `x-admin-key`-protected outbound SIP & transcript routes (`/api/calls*`).
+- **Voice Worker (`agent/`):** LiveKit Agents worker (`@livekit/agents`) using Silero VAD (`@livekit/agents-plugin-silero`), configurable STT/TTS adapters (`livekit` Inference default), sentence-boundary streaming, VAD barge-in interruption, per-turn latency instrumentation, and real-time Supabase persistence to `calls` & `call_turns`.
 - **RAG & Policy (`rag/`):** LangChain.js streaming chain backed by Groq (xAI Grok also supported via `LLM_PROVIDER=xai`), prewarmed Supabase pgvector retrieval, small-talk fast path, strict non-fabrication policy rules, and Zod-validated tools (`search_knowledge_base`, `check_network_status`, `create_ticket`).
 - **Ingestion (`ingest/`):** Idempotent PDF pipeline (`pdf-parse`, heading/city-aware 150–350 word chunking, PII redaction, SHA-256 tracking, free local ONNX embeddings via `@huggingface/transformers`).
 
@@ -35,6 +38,10 @@ Real-time browser-to-AI voice customer-support agent built with React, Express, 
    - `LATENCY_DEBUG=false` — When `false`, logs one summary line per turn; when `true`, logs per-stage milestones.
    - `LLM_MODEL` — Active voice LLM model (falls back to `GROQ_MODEL` / `XAI_MODEL`).
    - `RETRIEVAL_TOP_K=3` — Number of knowledge chunks retrieved per query.
+   - `ADMIN_API_KEY` — Minimum 32-character secret required in the `x-admin-key` header for `/api/calls*` routes (never exposed in `client/`).
+   - `CALL_HOURS_START=09:00`, `CALL_HOURS_END=20:00`, `CALL_TIMEZONE=Asia/Kolkata` — Server-enforced outbound SIP calling window.
+   - `DND_PROVIDER=none` — Pluggable DND checker (`none` logs/warns `not_checked`; `static` / future external API blocks listed numbers).
+   - `LIVEKIT_SIP_TRUNK_ID` — Optional LiveKit SIP outbound trunk ID for `/api/calls` SIP participant dispatch.
    - `VITE_API_URL` — Express API base URL used by Vercel/production frontend builds.
 
 3. **Create database schema**
@@ -127,5 +134,5 @@ npm run build
 
 - **Additional KB PDFs:** Add any future plan/billing PDFs to `docs/` and run `npm run ingest`.
 - **Authoritative Network Status Feed:** Replace the `check_network_status` stub in [rag/tools.js](rag/tools.js) with an official operator outage/maintenance API when available.
-- **Optional Call Transcript Persistence:** Enable transcript persistence in Supabase if moving beyond testing mode.
+- **Live SIP Outbound Trunk & External DND Provider:** Set `LIVEKIT_SIP_TRUNK_ID` in `.env` for live PSTN dialing and wire a production DND registry API in [server/lib/phone.js](server/lib/phone.js).
 - **External STT/TTS Adapters:** Wire direct provider plugins in [agent/providers/stt.js](agent/providers/stt.js) and [agent/providers/tts.js](agent/providers/tts.js) if switching away from `STT_PROVIDER=livekit` / `TTS_PROVIDER=livekit`.

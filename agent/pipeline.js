@@ -112,6 +112,7 @@ export function createVoiceSessionPipeline({
   vad,
   config,
   room,
+  callRecorder,
   log = logger,
 } = {}) {
   if (!globalThis[Symbol.for('@livekit/agents:logger')]) {
@@ -124,6 +125,8 @@ export function createVoiceSessionPipeline({
   const turnEndSilenceMs = config?.latency?.turnEndSilenceMs ?? 500;
   let latestSources = [];
   let activeTracker = null;
+  let lastCompletedTurnLatencyMs = null;
+  let pendingLatencyTurnIndex = null;
 
   function ensureTracker() {
     if (!activeTracker) {
@@ -217,6 +220,7 @@ export function createVoiceSessionPipeline({
 
     if (ev.isFinal) {
       ensureTracker().markSttFinal();
+      callRecorder?.recordTurn({ speaker: 'customer', text });
     }
 
     void publishEvent(
@@ -235,11 +239,25 @@ export function createVoiceSessionPipeline({
     if (ev.item?.type === 'message' && ev.item?.role === 'assistant') {
       const text = ev.item.textContent || '';
       if (text.trim()) {
+        const sourcesSnapshot = [...latestSources];
+        const latencySnapshot = lastCompletedTurnLatencyMs;
+        lastCompletedTurnLatencyMs = null;
+
+        const recordedIdx = callRecorder?.recordTurn({
+          speaker: 'agent',
+          text: text.trim(),
+          sources: sourcesSnapshot,
+          latencyMs: latencySnapshot,
+        });
+        if (latencySnapshot == null && typeof recordedIdx === 'number') {
+          pendingLatencyTurnIndex = recordedIdx;
+        }
+
         void publishEvent({
           type: 'transcript',
           role: 'agent',
           text: text.trim(),
-          sources: latestSources,
+          sources: sourcesSnapshot,
           timestamp: ev.createdAt,
         });
         latestSources = [];
@@ -255,9 +273,25 @@ export function createVoiceSessionPipeline({
     } else if (m.type === 'llm_metrics') {
       tracker.markLlmFirstToken({ durationMs: m.ttftMs });
     } else if (m.type === 'tts_metrics') {
-      tracker.markTtsFirstAudio({ durationMs: m.ttfbMs });
+      const summary = tracker.markTtsFirstAudio({ durationMs: m.ttfbMs });
       activeTracker = null;
+      if (summary && typeof summary.total_turn_ms === 'number') {
+        if (pendingLatencyTurnIndex !== null) {
+          callRecorder?.attachLatency(pendingLatencyTurnIndex, summary.total_turn_ms);
+          pendingLatencyTurnIndex = null;
+        } else {
+          lastCompletedTurnLatencyMs = summary.total_turn_ms;
+        }
+      }
     }
+  });
+
+  session.on(voice.AgentSessionEventTypes.Close, (ev) => {
+    void callRecorder?.endCall({
+      outcome: ev?.error ? 'failed' : undefined,
+      status: ev?.error ? 'failed' : 'ended',
+      failureReason: ev?.error ? String(ev.error.message || ev.error) : null,
+    });
   });
 
   return {

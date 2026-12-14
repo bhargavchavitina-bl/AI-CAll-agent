@@ -170,3 +170,65 @@ $$;
 
 grant execute on function public.replace_document_chunks(text, text, jsonb) to service_role;
 grant execute on function public.match_knowledge_chunks(vector(384), integer, jsonb) to service_role;
+
+-- 7. Calls & live call turns (dashboard history + outbound SIP tracking)
+create table if not exists public.calls (
+  id uuid primary key default gen_random_uuid(),
+  room_name text unique not null,
+  direction text not null check (direction in ('test', 'outbound')),
+  phone_masked text,
+  phone_hash text,
+  purpose text,
+  customer_first_name text,
+  status text not null default 'dialing',
+  outcome text,
+  failure_reason text,
+  started_at timestamptz default now(),
+  answered_at timestamptz,
+  ended_at timestamptz,
+  duration_seconds int,
+  dnd_status text default 'not_checked',
+  consent_recorded boolean not null default false
+);
+
+create index if not exists idx_calls_started_at
+  on public.calls (started_at desc);
+
+create index if not exists idx_calls_phone_hash
+  on public.calls (phone_hash);
+
+create table if not exists public.call_turns (
+  id uuid primary key default gen_random_uuid(),
+  call_id uuid references public.calls(id) on delete cascade,
+  turn_index int not null,
+  speaker text not null check (speaker in ('customer', 'agent')),
+  text text not null,
+  sources jsonb default '[]'::jsonb,
+  latency_ms int,
+  created_at timestamptz default now(),
+  unique (call_id, turn_index)
+);
+
+create index if not exists idx_call_turns_call_id
+  on public.call_turns (call_id, turn_index);
+
+alter table public.calls enable row level security;
+alter table public.call_turns enable row level security;
+
+grant all privileges on table public.calls, public.call_turns to service_role;
+
+drop policy if exists service_role_all_calls on public.calls;
+create policy service_role_all_calls
+  on public.calls
+  for all
+  to service_role
+  using (true)
+  with check (true);
+
+drop policy if exists service_role_all_call_turns on public.call_turns;
+create policy service_role_all_call_turns
+  on public.call_turns
+  for all
+  to service_role
+  using (true)
+  with check (true);

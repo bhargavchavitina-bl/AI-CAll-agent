@@ -11,10 +11,20 @@ const testConfig = {
     url: 'wss://example.livekit.cloud',
     apiKey: 'API_TEST_KEY',
     apiSecret: 'TEST_SECRET_VALUE_AT_LEAST_32_CHARS_LONG',
+    sipTrunkId: '',
   },
   supabase: {
     url: 'https://example.supabase.co',
     serviceRoleKey: 'test-service-role',
+  },
+  admin: {
+    apiKey: 'admin_test_key_at_least_32_characters_long',
+  },
+  calling: {
+    hoursStart: '09:00',
+    hoursEnd: '20:00',
+    timeZone: 'Asia/Kolkata',
+    dndProvider: 'none',
   },
 };
 

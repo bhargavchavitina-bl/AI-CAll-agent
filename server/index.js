@@ -9,7 +9,9 @@ import helmet from 'helmet';
 import { getConfig } from './config.js';
 import { logger } from './lib/logger.js';
 import { createVectorStore } from '../rag/vectorStore.js';
+import { createAdminAuthMiddleware } from './middleware/adminAuth.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errors.js';
+import { createCallsRouter } from './routes/calls.js';
 import { createHealthRouter } from './routes/health.js';
 import { createTicketsRouter } from './routes/tickets.js';
 import { createTokenRouter } from './routes/token.js';
@@ -28,6 +30,9 @@ export function createApp({
   config = getConfig(),
   supabaseClient,
   vectorStore,
+  sipService,
+  dndCheck,
+  nowFn,
   log = logger,
 } = {}) {
   const app = express();
@@ -62,6 +67,18 @@ export function createApp({
   app.use('/api/health', createHealthRouter({ version: getPackageVersion(), vectorStore: resolvedVectorStore }));
   app.use('/api/token', createTokenRouter({ config }));
   app.use('/api/tickets', createTicketsRouter({ supabaseClient: resolvedSupabase }));
+  app.use(
+    '/api/calls',
+    createAdminAuthMiddleware({ adminApiKey: config.admin.apiKey }),
+    createCallsRouter({
+      config,
+      supabaseClient: resolvedSupabase,
+      sipService,
+      dndCheck,
+      nowFn,
+      log,
+    })
+  );
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ nodeEnv: config.nodeEnv, log }));

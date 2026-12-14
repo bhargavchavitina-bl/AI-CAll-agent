@@ -14,7 +14,8 @@
     "@livekit/components-styles": "^1.1.6",
     "livekit-client": "^2.11.4",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.6.3",

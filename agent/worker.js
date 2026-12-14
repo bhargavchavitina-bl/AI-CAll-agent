@@ -5,6 +5,7 @@ import { createEmbeddingsAdapter } from '../rag/embeddings.js';
 import { getVectorStore } from '../rag/vectorStore.js';
 import { getConfig } from '../server/config.js';
 import { logger } from '../server/lib/logger.js';
+import { buildInitialGreeting, createCallRecorder } from './callRecorder.js';
 import { createVoiceSessionPipeline } from './pipeline.js';
 
 export default defineAgent({
@@ -23,16 +24,29 @@ export default defineAgent({
     const config = getConfig();
     await ctx.connect();
 
+    const callRecorder = createCallRecorder({
+      roomName: ctx.room.name,
+      roomMetadata: ctx.room.metadata,
+      config,
+      log: logger,
+    });
+    await callRecorder.startCall();
+
+    ctx.addShutdownCallback(async () => {
+      await callRecorder.endCall();
+    });
+
     const vad = ctx.proc.userData.vad || (await silero.VAD.load());
     const { agent, session, providers } = createVoiceSessionPipeline({
       vad,
       config,
       room: ctx.room,
+      callRecorder,
       log: logger,
     });
 
     logger.info(
-      { room: ctx.room.name, providers },
+      { room: ctx.room.name, direction: callRecorder.metadata.direction, providers },
       'Starting Indian telecom voice agent session'
     );
 
@@ -42,10 +56,11 @@ export default defineAgent({
     });
 
     await ctx.waitForParticipant();
-    session.say(
-      'Namaste! Welcome to telecom support. How can I help with your mobile internet, plans, or billing today?',
-      { allowInterruptions: true }
-    );
+    await callRecorder.markConnected();
+
+    session.say(buildInitialGreeting(callRecorder.metadata), {
+      allowInterruptions: true,
+    });
   },
 });
 

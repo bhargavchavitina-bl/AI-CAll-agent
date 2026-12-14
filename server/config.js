@@ -8,6 +8,8 @@ const booleanString = z
   .default('false')
   .transform((val) => val === 'true' || val === '1');
 
+const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -19,6 +21,24 @@ const envSchema = z.object({
   LIVEKIT_URL: z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL'),
   LIVEKIT_API_KEY: z.string().min(1, 'LIVEKIT_API_KEY is required'),
   LIVEKIT_API_SECRET: z.string().min(1, 'LIVEKIT_API_SECRET is required'),
+  LIVEKIT_SIP_TRUNK_ID: optionalString,
+
+  ADMIN_API_KEY: z
+    .string()
+    .trim()
+    .min(32, 'ADMIN_API_KEY must be at least 32 characters long'),
+  CALL_HOURS_START: z
+    .string()
+    .trim()
+    .regex(hhmmRegex, 'CALL_HOURS_START must be in HH:MM 24-hour format')
+    .default('09:00'),
+  CALL_HOURS_END: z
+    .string()
+    .trim()
+    .regex(hhmmRegex, 'CALL_HOURS_END must be in HH:MM 24-hour format')
+    .default('20:00'),
+  CALL_TIMEZONE: z.string().trim().min(1).default('Asia/Kolkata'),
+  DND_PROVIDER: z.enum(['none', 'static', 'webhook']).default('none'),
 
   TURN_END_SILENCE_MS: z.coerce.number().int().min(100).max(5000).default(500),
   LATENCY_DEBUG: booleanString,
@@ -74,6 +94,11 @@ export function loadConfig(env = process.env) {
       missingProviderKeys.push('  - VITE_API_URL: must be a valid URL when set');
     }
   }
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: data.CALL_TIMEZONE });
+  } catch {
+    missingProviderKeys.push(`  - CALL_TIMEZONE: invalid IANA timezone "${data.CALL_TIMEZONE}"`);
+  }
   if (data.LLM_PROVIDER === 'groq' && !data.GROQ_API_KEY) {
     missingProviderKeys.push('  - GROQ_API_KEY: required when LLM_PROVIDER=groq');
   }
@@ -112,6 +137,16 @@ export function loadConfig(env = process.env) {
       url: data.LIVEKIT_URL,
       apiKey: data.LIVEKIT_API_KEY,
       apiSecret: data.LIVEKIT_API_SECRET,
+      sipTrunkId: data.LIVEKIT_SIP_TRUNK_ID,
+    }),
+    admin: Object.freeze({
+      apiKey: data.ADMIN_API_KEY,
+    }),
+    calling: Object.freeze({
+      hoursStart: data.CALL_HOURS_START,
+      hoursEnd: data.CALL_HOURS_END,
+      timeZone: data.CALL_TIMEZONE,
+      dndProvider: data.DND_PROVIDER,
     }),
     latency: Object.freeze({
       turnEndSilenceMs: data.TURN_END_SILENCE_MS,
