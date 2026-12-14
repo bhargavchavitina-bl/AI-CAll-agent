@@ -1,7 +1,14 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const optionalString = z.string().trim().optional().default('');
+const optionalString = z
+  .string()
+  .optional()
+  .default('')
+  .transform((val) => val.trim().replace(/^["'](.*)["']$/, '$1'));
+
+const cleanString = () =>
+  z.string().transform((val) => val.trim().replace(/^["'](.*)["']$/, '$1'));
 
 const booleanString = z
   .enum(['true', 'false', '1', '0'])
@@ -31,15 +38,14 @@ const envSchema = z.object({
 
   VITE_API_URL: optionalString,
 
-  LIVEKIT_URL: z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL'),
-  LIVEKIT_API_KEY: z.string().min(1, 'LIVEKIT_API_KEY is required'),
-  LIVEKIT_API_SECRET: z.string().min(1, 'LIVEKIT_API_SECRET is required'),
+  LIVEKIT_URL: cleanString().pipe(z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL')),
+  LIVEKIT_API_KEY: cleanString().pipe(z.string().min(1, 'LIVEKIT_API_KEY is required')),
+  LIVEKIT_API_SECRET: cleanString().pipe(z.string().min(1, 'LIVEKIT_API_SECRET is required')),
   LIVEKIT_SIP_OUTBOUND_TRUNK_ID: optionalString,
 
-  ADMIN_API_KEY: z
-    .string()
-    .trim()
-    .min(32, 'ADMIN_API_KEY must be at least 32 characters long'),
+  ADMIN_API_KEY: cleanString().pipe(
+    z.string().min(32, 'ADMIN_API_KEY must be at least 32 characters long')
+  ),
   CALL_HOURS_START: z
     .string()
     .trim()
@@ -77,8 +83,10 @@ const envSchema = z.object({
   EMBEDDING_MODEL: z.string().trim().min(1).default('Xenova/bge-small-en-v1.5'),
   EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().default(384),
 
-  SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL'),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required'),
+  SUPABASE_URL: cleanString().pipe(z.string().url('SUPABASE_URL must be a valid URL')),
+  SUPABASE_SERVICE_ROLE_KEY: cleanString().pipe(
+    z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required')
+  ),
 
   RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(3),
   CHUNK_MIN_WORDS: z.coerce.number().int().min(50).max(500).default(150),
