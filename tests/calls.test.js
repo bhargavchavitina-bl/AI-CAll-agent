@@ -280,11 +280,15 @@ describe('Outbound Calls API (/api/calls)', () => {
       log: createLoggerSpy(),
     });
 
-    const missing = await request(app).post('/api/calls').send({});
+    const missing = await request(app)
+      .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
+      .send({});
     expect(missing.status).toBe(401);
 
     const wrong = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', 'wrong-admin-key-value')
       .send({});
     expect(wrong.status).toBe(401);
@@ -304,6 +308,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     // Step 2: consent runs before E.164/purpose/hours even when phone is invalid and time is after-hours
     const noConsent = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({ phone: 'bad', purpose: 'Sales pitch', consent: false });
     expect(noConsent.status).toBe(400);
@@ -312,6 +317,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     // Step 3: E.164 phone runs before purpose & hours
     const badPhone = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({ phone: '9876543210', purpose: 'Sales pitch', consent: true });
     expect(badPhone.status).toBe(400);
@@ -320,6 +326,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     // Step 4: purpose runs before hours
     const badPurpose = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({ phone: '+919876543210', purpose: 'Sales pitch', consent: true });
     expect(badPurpose.status).toBe(400);
@@ -327,6 +334,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     // Step 5: outside IST calling hours rejected with exact message
     const hoursRes = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({
         phone: '+919876543210',
@@ -351,6 +359,7 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     const res = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({
         phone: '+919876543210',
@@ -383,6 +392,7 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     const res = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({
         phone: '+919876543210',
@@ -405,6 +415,7 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     const getRes = await request(app)
       .get(`/api/calls/${res.body.id}`)
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY);
     expect(getRes.status).toBe(200);
     expect(getRes.body).toMatchObject({
@@ -439,6 +450,7 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     const res1 = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send(payload);
 
@@ -459,6 +471,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     // Poll GET /api/calls/:id returns camelCase DTO with masked phone
     const statusRes = await request(app)
       .get(`/api/calls/${res1.body.id}`)
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY);
     expect(statusRes.status).toBe(200);
     expect(statusRes.body).toEqual({
@@ -473,9 +486,9 @@ describe('Outbound Calls API (/api/calls)', () => {
     });
 
     // Calls 2 and 3 succeed; call 4 hits per-number hourly limit (3)
-    const res2 = await request(app).post('/api/calls').set('x-admin-key', ADMIN_KEY).send(payload);
-    const res3 = await request(app).post('/api/calls').set('x-admin-key', ADMIN_KEY).send(payload);
-    const res4 = await request(app).post('/api/calls').set('x-admin-key', ADMIN_KEY).send(payload);
+    const res2 = await request(app).post('/api/calls').set('Origin', 'http://localhost:5173').set('x-admin-key', ADMIN_KEY).send(payload);
+    const res3 = await request(app).post('/api/calls').set('Origin', 'http://localhost:5173').set('x-admin-key', ADMIN_KEY).send(payload);
+    const res4 = await request(app).post('/api/calls').set('Origin', 'http://localhost:5173').set('x-admin-key', ADMIN_KEY).send(payload);
 
     expect(res2.status).toBe(201);
     expect(res3.status).toBe(201);
@@ -483,7 +496,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     expect(res4.body.code).toBe('NUMBER_RATE_LIMITED');
 
     // Removed transcript routes no longer exist
-    const removedList = await request(app).get('/api/calls').set('x-admin-key', ADMIN_KEY);
+    const removedList = await request(app).get('/api/calls').set('Origin', 'http://localhost:5173').set('x-admin-key', ADMIN_KEY);
     expect(removedList.status).toBe(404);
   });
 
@@ -501,6 +514,7 @@ describe('Outbound Calls API (/api/calls)', () => {
     for (let i = 0; i < 10; i++) {
       const ok = await request(app)
         .post('/api/calls')
+        .set('Origin', 'http://localhost:5173')
         .set('x-admin-key', ADMIN_KEY)
         .send({
           phone: `+9198765400${String(i).padStart(2, '0')}`,
@@ -512,6 +526,7 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     const eleventh = await request(app)
       .post('/api/calls')
+      .set('Origin', 'http://localhost:5173')
       .set('x-admin-key', ADMIN_KEY)
       .send({
         phone: '+919876540099',

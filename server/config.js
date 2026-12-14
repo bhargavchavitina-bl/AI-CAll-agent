@@ -13,7 +13,20 @@ const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-  CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
+  CORS_ORIGIN: z
+    .string()
+    .trim()
+    .min(1)
+    .default('http://localhost:5173')
+    .refine(
+      (val) =>
+        val
+          .split(',')
+          .map((o) => o.trim())
+          .filter(Boolean)
+          .every((o) => z.string().url().safeParse(o).success),
+      'CORS_ORIGIN must be a valid URL or comma-separated list of URLs'
+    ),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
   VITE_API_URL: optionalString,
@@ -88,6 +101,9 @@ export function loadConfig(env = process.env) {
   const data = parsed.data;
   const missingProviderKeys = [];
 
+  if (data.NODE_ENV === 'production' && !String(env.CORS_ORIGIN || '').trim()) {
+    missingProviderKeys.push('  - CORS_ORIGIN: required when NODE_ENV=production');
+  }
   if (data.VITE_API_URL) {
     const urlCheck = z.string().url().safeParse(data.VITE_API_URL);
     if (!urlCheck.success) {
@@ -127,10 +143,17 @@ export function loadConfig(env = process.env) {
   const isXai = data.LLM_PROVIDER === 'xai';
   const defaultModel = isXai ? data.XAI_MODEL : data.GROQ_MODEL;
 
+  const corsOrigins = Object.freeze(
+    data.CORS_ORIGIN.split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+
   return Object.freeze({
     nodeEnv: data.NODE_ENV,
     port: data.PORT,
     corsOrigin: data.CORS_ORIGIN,
+    corsOrigins,
     logLevel: data.LOG_LEVEL,
     viteApiUrl: data.VITE_API_URL,
     livekit: Object.freeze({

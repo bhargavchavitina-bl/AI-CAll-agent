@@ -67,11 +67,11 @@ function normalizeCallPayload(payload) {
 }
 
 function mapOutboundError(err) {
-  if (err?.isNetworkError) {
-    return 'Cannot reach the server. Check that the backend is running.';
+  if (err?.kind === 'config' || err?.kind === 'network' || err?.kind === 'not_found' || err?.kind === 'server') {
+    return err.message;
   }
-  if (err?.status === 401) {
-    return 'Unauthorized. Check the admin key and try again.';
+  if (err?.kind === 'unauthorized' || err?.status === 401) {
+    return 'Unauthorized. Check the admin key.';
   }
   if (err?.code === 'OUTSIDE_CALLING_HOURS') {
     return 'Calls can only be placed between 9:00 AM and 8:00 PM IST.';
@@ -151,7 +151,7 @@ export default function OutboundCallsPage() {
         if (err.status === 401) {
           clearStoredAdminKey();
           setAdminKey('');
-          setAuthError('Unauthorized. Check the admin key and try again.');
+          setAuthError('Unauthorized. Check the admin key.');
         } else {
           setFormError(mapOutboundError(err));
         }
@@ -225,7 +225,7 @@ export default function OutboundCallsPage() {
       if (err.status === 401) {
         clearStoredAdminKey();
         setAdminKey('');
-        setAuthError('Unauthorized. Check the admin key and try again.');
+        setAuthError('Unauthorized. Check the admin key.');
       } else {
         setFormError(mapOutboundError(err));
       }

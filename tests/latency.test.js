@@ -38,10 +38,19 @@ describe('Phase 1 config flags', () => {
     expect(custom.viteApiUrl).toBe('https://api.example.com');
   });
 
-  it('fails fast on invalid VITE_API_URL, TURN_END_SILENCE_MS, or short ADMIN_API_KEY', () => {
+  it('fails fast on invalid VITE_API_URL, TURN_END_SILENCE_MS, empty production CORS_ORIGIN, or short ADMIN_API_KEY', () => {
     expect(() => loadConfig({ ...baseEnv, VITE_API_URL: 'not-a-url' })).toThrow(/VITE_API_URL/);
     expect(() => loadConfig({ ...baseEnv, TURN_END_SILENCE_MS: '20' })).toThrow(/TURN_END_SILENCE_MS/);
     expect(() => loadConfig({ ...baseEnv, ADMIN_API_KEY: 'too-short' })).toThrow(/ADMIN_API_KEY/);
+    expect(() =>
+      loadConfig({ ...baseEnv, NODE_ENV: 'production', CORS_ORIGIN: '' })
+    ).toThrow(/CORS_ORIGIN/);
+
+    const multiCors = loadConfig({
+      ...baseEnv,
+      CORS_ORIGIN: ' https://app.vercel.app/ , http://localhost:5173 ',
+    });
+    expect(multiCors.corsOrigins).toEqual(['https://app.vercel.app', 'http://localhost:5173']);
   });
 });
 

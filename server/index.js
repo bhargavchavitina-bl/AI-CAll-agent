@@ -45,21 +45,55 @@ export function createApp({
 
   const resolvedVectorStore = vectorStore || createVectorStore(resolvedSupabase);
 
-  const allowedOrigins = String(config.corsOrigin || '')
-    .split(',')
-    .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const allowedOrigins = (
+    Array.isArray(config.corsOrigins)
+      ? config.corsOrigins
+      : String(config.corsOrigin || '')
+          .split(',')
+          .map((o) => o.trim().replace(/\/+$/, ''))
+          .filter(Boolean)
+  );
 
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(
-    cors({
-      origin: allowedOrigins.length <= 1 ? allowedOrigins[0] || config.corsOrigin : allowedOrigins,
-      methods: ['GET', 'POST', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key'],
+    cors((req, callback) => {
+      const rawOrigin = req.get('Origin');
+      if (!rawOrigin) {
+        const isPublicHealthCheck =
+          req.method === 'GET' && (req.path === '/api/health' || req.path === '/');
+        if (isPublicHealthCheck) {
+          return callback(null, { origin: false });
+        }
+        const err = new Error('Origin header is required for this endpoint');
+        err.statusCode = 403;
+        err.code = 'CORS_BLOCKED';
+        return callback(err);
+      }
+
+      const normalizedOrigin = rawOrigin.trim().replace(/\/+$/, '');
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, {
+          origin: true,
+          methods: ['GET', 'POST', 'OPTIONS'],
+          allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key'],
+        });
+      }
+
+      const err = new Error(`Origin ${normalizedOrigin} is not allowed by CORS_ORIGIN`);
+      err.statusCode = 403;
+      err.code = 'CORS_BLOCKED';
+      return callback(err);
     })
   );
   app.use(express.json({ limit: '64kb' }));
+
+  app.get('/', (_req, res) => {
+    res.status(200).json({
+      service: 'ai-calling-agent-api',
+      status: 'ok',
+    });
+  });
 
   const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -98,7 +132,7 @@ if (isMain) {
   const app = createApp({ config });
   app.listen(config.port, () => {
     logger.info(
-      { port: config.port, corsOrigin: config.corsOrigin },
+      { port: config.port, corsOrigins: config.corsOrigins || [config.corsOrigin] },
       'Express API server listening'
     );
   });

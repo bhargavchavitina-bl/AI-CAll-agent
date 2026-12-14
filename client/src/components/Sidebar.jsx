@@ -10,6 +10,7 @@ const NAV_ITEMS = [
 
 export default function Sidebar({ isOpen, onClose }) {
   const [healthState, setHealthState] = useState('checking');
+  const [healthReason, setHealthReason] = useState('Checking backend connectivity...');
 
   useEffect(() => {
     let active = true;
@@ -18,9 +19,17 @@ export default function Sidebar({ isOpen, onClose }) {
       try {
         const res = await fetchHealth();
         if (!active) return;
-        setHealthState(res?.status === 'ok' ? 'ok' : 'degraded');
-      } catch {
-        if (active) setHealthState('offline');
+        if (res?.httpStatus === 200 || res?.status === 'ok') {
+          setHealthState('ok');
+          setHealthReason('Backend online (GET /api/health returned 200)');
+        } else {
+          setHealthState('offline');
+          setHealthReason(`Backend returned unexpected status: ${res?.status || 'unknown'}`);
+        }
+      } catch (err) {
+        if (!active) return;
+        setHealthState('offline');
+        setHealthReason(err?.message || 'Unable to reach backend health endpoint.');
       }
     }
 
@@ -35,11 +44,9 @@ export default function Sidebar({ isOpen, onClose }) {
   const healthLabel =
     healthState === 'ok'
       ? 'Backend online'
-      : healthState === 'degraded'
-        ? 'Backend degraded'
-        : healthState === 'offline'
-          ? 'Backend offline'
-          : 'Checking backend...';
+      : healthState === 'offline'
+        ? 'Backend offline'
+        : 'Checking backend...';
 
   return (
     <>
@@ -77,7 +84,11 @@ export default function Sidebar({ isOpen, onClose }) {
           ))}
         </nav>
 
-        <div className="sidebar__footer" data-testid="backend-health">
+        <div
+          className="sidebar__footer"
+          data-testid="backend-health"
+          title={healthReason}
+        >
           <span
             className={`health-dot health-dot--${healthState}`}
             aria-hidden="true"

@@ -5,15 +5,16 @@ export function createHealthRouter({ version = '1.0.0', vectorStore } = {}) {
 
   router.get('/', async (_req, res, next) => {
     try {
-      const supabase = vectorStore
+      const check = vectorStore
         ? await vectorStore.checkConnection()
         : { ok: false, error: 'Vector store not initialized' };
 
-      const healthy = Boolean(supabase.ok);
+      const healthy = Boolean(check.ok);
       res.status(healthy ? 200 : 503).json({
-        status: healthy ? 'ok' : 'degraded',
+        status: healthy ? 'ok' : 'error',
         version,
-        supabase,
+        supabase: healthy ? 'ok' : 'error',
+        ...(healthy ? {} : { details: check.error || 'Supabase connectivity check failed' }),
         timestamp: new Date().toISOString(),
       });
     } catch (err) {

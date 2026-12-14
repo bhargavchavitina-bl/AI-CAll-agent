@@ -2,10 +2,13 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../server/index.js';
 
+const VERCEL_ORIGIN = 'https://ai-calling-agent-a9j13w170-bhargavchavitina-9815s-projects.vercel.app';
+
 const testConfig = {
   nodeEnv: 'production',
   port: 3001,
-  corsOrigin: 'http://localhost:5173',
+  corsOrigin: `${VERCEL_ORIGIN},http://localhost:5173`,
+  corsOrigins: [VERCEL_ORIGIN, 'http://localhost:5173'],
   logLevel: 'silent',
   livekit: {
     url: 'wss://example.livekit.cloud',
@@ -61,7 +64,7 @@ describe('Express API routes', () => {
 
   const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
-  it('GET /api/health returns status, version, and Supabase connectivity', async () => {
+  it('GET / and GET /api/health return status without Origin or auth', async () => {
     const app = createApp({
       config: testConfig,
       supabaseClient: mockSupabase,
@@ -69,14 +72,18 @@ describe('Express API routes', () => {
       log: noopLogger,
     });
 
+    const rootRes = await request(app).get('/');
+    expect(rootRes.status).toBe(200);
+    expect(rootRes.body).toEqual({ service: 'ai-calling-agent-api', status: 'ok' });
+
     const res = await request(app).get('/api/health');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ok');
-    expect(res.body.supabase).toEqual({ ok: true });
+    expect(res.body.supabase).toBe('ok');
     expect(res.body.version).toBeDefined();
   });
 
-  it('POST /api/token mints a 1-hour LiveKit JWT and respects CORS', async () => {
+  it('POST /api/token mints a 1-hour LiveKit JWT and enforces multi-origin CORS allow/block rules', async () => {
     const app = createApp({
       config: testConfig,
       supabaseClient: mockSupabase,
@@ -86,16 +93,31 @@ describe('Express API routes', () => {
 
     const res = await request(app)
       .post('/api/token')
-      .set('Origin', 'http://localhost:5173')
+      .set('Origin', VERCEL_ORIGIN)
       .send({ identity: 'customer_1', roomName: 'support_room_1' });
 
     expect(res.status).toBe(200);
-    expect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(res.headers['access-control-allow-origin']).toBe(VERCEL_ORIGIN);
     expect(res.body.token).toBeTypeOf('string');
     expect(res.body.token.split('.')).toHaveLength(3);
     expect(res.body.url).toBe('wss://example.livekit.cloud');
     expect(res.body.roomName).toBe('support_room_1');
     expect(res.body.expiresIn).toBe(3600);
+
+    // Unlisted origin is blocked cleanly
+    const evilRes = await request(app)
+      .post('/api/token')
+      .set('Origin', 'https://evil.example.com')
+      .send({ identity: 'customer_1', roomName: 'support_room_1' });
+    expect(evilRes.status).toBe(403);
+    expect(evilRes.body.code).toBe('CORS_BLOCKED');
+
+    // Missing Origin is blocked on non-health endpoints
+    const noOriginRes = await request(app)
+      .post('/api/token')
+      .send({ identity: 'customer_1', roomName: 'support_room_1' });
+    expect(noOriginRes.status).toBe(403);
+    expect(noOriginRes.body.code).toBe('CORS_BLOCKED');
   });
 
   it('POST /api/token rejects invalid characters cleanly without stack traces', async () => {
@@ -108,6 +130,7 @@ describe('Express API routes', () => {
 
     const res = await request(app)
       .post('/api/token')
+      .set('Origin', 'http://localhost:5173')
       .send({ roomName: 'invalid room name!' });
 
     expect(res.status).toBe(400);
@@ -123,14 +146,20 @@ describe('Express API routes', () => {
       log: noopLogger,
     });
 
-    const bad = await request(app).get('/api/tickets/not-a-uuid');
+    const bad = await request(app)
+      .get('/api/tickets/not-a-uuid')
+      .set('Origin', 'http://localhost:5173');
     expect(bad.status).toBe(400);
 
-    const found = await request(app).get('/api/tickets/11111111-1111-4111-8111-111111111111');
+    const found = await request(app)
+      .get('/api/tickets/11111111-1111-4111-8111-111111111111')
+      .set('Origin', 'http://localhost:5173');
     expect(found.status).toBe(200);
     expect(found.body.ticket.city).toBe('Hyderabad');
 
-    const missing = await request(app).get('/api/tickets/22222222-2222-4222-8222-222222222222');
+    const missing = await request(app)
+      .get('/api/tickets/22222222-2222-4222-8222-222222222222')
+      .set('Origin', 'http://localhost:5173');
     expect(missing.status).toBe(404);
   });
 });

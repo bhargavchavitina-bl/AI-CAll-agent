@@ -1,8 +1,41 @@
-const RAW_API_BASE = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || '')
-  .trim()
-  .replace(/\/+$/, '');
-const API_BASE = RAW_API_BASE.replace(/\/api$/i, '');
 const ADMIN_KEY_STORAGE_KEY = 'ai_calling_agent_admin_key';
+
+/**
+ * Resolves the Express backend base URL strictly from VITE_API_URL,
+ * falling back to http://localhost:3001 only during local development (import.meta.env.DEV).
+ */
+export function resolveApiBaseUrl({
+  viteApiUrl = import.meta.env.VITE_API_URL,
+  isDev = Boolean(import.meta.env.DEV),
+} = {}) {
+  const cleaned = String(viteApiUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '');
+
+  if (cleaned) {
+    return cleaned;
+  }
+
+  if (isDev) {
+    return 'http://localhost:3001';
+  }
+
+  return '';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
+export class ApiError extends Error {
+  constructor({ kind, message, status = null, code = null, payload = null }) {
+    super(message);
+    this.name = 'ApiError';
+    this.kind = kind;
+    this.status = status;
+    this.code = code;
+    this.payload = payload;
+  }
+}
 
 export function getStoredAdminKey() {
   try {
@@ -30,90 +63,137 @@ export function clearStoredAdminKey() {
   }
 }
 
-async function adminFetch(path, { method = 'GET', adminKey, body } = {}) {
-  const key = (adminKey || getStoredAdminKey() || '').trim();
+function extractHostForDisplay(baseUrl) {
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return String(baseUrl || 'the backend').replace(/^https?:\/\//i, '').split(/[/:]/)[0] || 'the backend';
+  }
+}
+
+/**
+ * Unified fetch wrapper for all backend API calls.
+ * Prefixing API_BASE_URL (never relative paths in production) and throwing typed ApiError instances.
+ */
+export async function apiFetch(
+  path,
+  { method = 'GET', admin = false, adminKey, body, headers = {}, baseUrl = API_BASE_URL } = {}
+) {
+  const normalizedBase = String(baseUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '');
+
+  if (!normalizedBase) {
+    throw new ApiError({
+      kind: 'config',
+      message:
+        'The app is not connected to its backend. The site owner needs to set VITE_API_URL and redeploy.',
+    });
+  }
+
+  const cleanPath = `/${String(path || '').replace(/^\/+/, '')}`;
+  const url = `${normalizedBase}${cleanPath}`;
+  const key = admin ? (adminKey || getStoredAdminKey() || '').trim() : '';
+
   let response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
+    response = await fetch(url, {
       method,
       headers: {
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...(key ? { 'x-admin-key': key } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(admin && key ? { 'x-admin-key': key } : {}),
+        ...headers,
       },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
-    const netErr = new Error('Cannot reach the server. Check that the backend is running.');
-    netErr.isNetworkError = true;
-    throw netErr;
+    const host = extractHostForDisplay(normalizedBase);
+    throw new ApiError({
+      kind: 'network',
+      message: `Cannot reach the server at ${host}. Check that the backend is running and that CORS_ORIGIN includes this site.`,
+    });
   }
 
-  const payload = await response.json().catch(() => ({}));
+  const payload = await response.json().catch(() => null);
+
   if (!response.ok) {
-    const message =
-      response.status === 401
-        ? payload.error || 'Unauthorized. Check the admin key and try again.'
-        : payload.error || `Request failed (HTTP ${response.status})`;
-    const err = new Error(message);
-    err.status = response.status;
-    err.code = payload.code;
-    throw err;
+    if (response.status === 401) {
+      throw new ApiError({
+        kind: 'unauthorized',
+        status: 401,
+        code: payload?.code || 'UNAUTHORIZED',
+        payload,
+        message: 'Unauthorized. Check the admin key.',
+      });
+    }
+
+    if (response.status === 404) {
+      throw new ApiError({
+        kind: 'not_found',
+        status: 404,
+        code: payload?.code || 'NOT_FOUND',
+        payload,
+        message: 'The backend is reachable but this endpoint was not found. Check the API version.',
+      });
+    }
+
+    if (response.status >= 500) {
+      throw new ApiError({
+        kind: 'server',
+        status: response.status,
+        code: payload?.code || 'SERVER_ERROR',
+        payload,
+        message: 'The server had an error. Try again in a moment.',
+      });
+    }
+
+    throw new ApiError({
+      kind: 'client',
+      status: response.status,
+      code: payload?.code || 'BAD_REQUEST',
+      payload,
+      message: payload?.error || `Request failed (HTTP ${response.status}).`,
+    });
   }
 
-  return { ...payload, httpStatus: response.status };
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...payload, httpStatus: response.status };
+  }
+
+  return { data: payload, httpStatus: response.status };
 }
 
 /**
  * Requests a 1-hour LiveKit room join token from the Express backend.
  */
 export async function fetchLiveKitToken({ identity, roomName } = {}) {
-  let response;
-  try {
-    response = await fetch(`${API_BASE}/api/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...(identity ? { identity } : {}),
-        ...(roomName ? { roomName } : {}),
-      }),
-    });
-  } catch {
-    throw new Error('Cannot reach the server. Check that the backend is running.');
-  }
-
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 404 && !payload.error) {
-      throw new Error(
-        'Failed to obtain call token (HTTP 404): /api/token endpoint was not found. Ensure the Express API server is running on port 3001 or VITE_API_URL is set.'
-      );
-    }
-    throw new Error(payload.error || `Failed to obtain call token (HTTP ${response.status})`);
-  }
-
-  return payload;
+  return apiFetch('/api/token', {
+    method: 'POST',
+    body: {
+      ...(identity ? { identity } : {}),
+      ...(roomName ? { roomName } : {}),
+    },
+  });
 }
 
 export async function fetchHealth() {
-  const response = await fetch(`${API_BASE}/api/health`);
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.error || `Health check failed (HTTP ${response.status})`);
-  }
-  return payload;
+  return apiFetch('/api/health', { method: 'GET' });
 }
 
 export async function createOutboundCall({ phone, purpose, firstName, consent }, adminKey) {
-  return adminFetch('/api/calls', {
+  return apiFetch('/api/calls', {
     method: 'POST',
+    admin: true,
     adminKey,
     body: { phone, purpose, firstName, consent },
   });
 }
 
 export async function fetchCallStatus(callId, adminKey) {
-  return adminFetch(`/api/calls/${encodeURIComponent(callId)}`, {
+  return apiFetch(`/api/calls/${encodeURIComponent(callId)}`, {
     method: 'GET',
+    admin: true,
     adminKey,
   });
 }

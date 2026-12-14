@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App.jsx';
 import { ActiveCallControls } from '../components/CallPanel.jsx';
 import Transcript from '../components/Transcript.jsx';
+import { ApiError, apiFetch, resolveApiBaseUrl } from '../lib/api.js';
 
 let mockUserSpeaking = false;
 let mockAgentState = 'listening';
@@ -78,7 +79,9 @@ describe('Dashboard Navigation & Test Agent', () => {
     fireEvent.click(btn);
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('Token service unavailable');
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The server had an error. Try again in a moment.'
+      );
     });
   });
 
@@ -349,9 +352,81 @@ describe('Outbound Calls Page', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'Unauthorized. Check the admin key and try again.'
+        'Unauthorized. Check the admin key.'
       );
     });
     expect(window.sessionStorage.getItem('ai_calling_agent_admin_key')).toBeNull();
+  });
+});
+
+describe('API client & health status indicator', () => {
+  it('uses localhost in dev only and requires VITE_API_URL in production without calling fetch', async () => {
+    expect(resolveApiBaseUrl({ viteApiUrl: '', isDev: true })).toBe('http://localhost:3001');
+    expect(resolveApiBaseUrl({ viteApiUrl: '', isDev: false })).toBe('');
+    expect(resolveApiBaseUrl({ viteApiUrl: 'https://api.example.com/api/', isDev: false })).toBe(
+      'https://api.example.com'
+    );
+
+    const fetchSpy = vi.fn();
+    global.fetch = fetchSpy;
+
+    await expect(apiFetch('/api/token', { baseUrl: '' })).rejects.toMatchObject({
+      name: 'ApiError',
+      kind: 'config',
+      message:
+        'The app is not connected to its backend. The site owner needs to set VITE_API_URL and redeploy.',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('maps network/CORS, 404, 401, and 5xx responses to typed ApiError instances without port numbers', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(
+      apiFetch('/api/token', { baseUrl: 'https://telecom-api.onrender.com' })
+    ).rejects.toMatchObject({
+      kind: 'network',
+      message:
+        'Cannot reach the server at telecom-api.onrender.com. Check that the backend is running and that CORS_ORIGIN includes this site.',
+    });
+
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'Route not found' }),
+    });
+    await expect(
+      apiFetch('/api/token', { baseUrl: 'https://telecom-api.onrender.com' })
+    ).rejects.toMatchObject({
+      kind: 'not_found',
+      message:
+        'The backend is reachable but this endpoint was not found. Check the API version.',
+    });
+
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: 'Down' }),
+    });
+    await expect(
+      apiFetch('/api/health', { baseUrl: 'https://telecom-api.onrender.com' })
+    ).rejects.toBeInstanceOf(ApiError);
+    await expect(
+      apiFetch('/api/health', { baseUrl: 'https://telecom-api.onrender.com' })
+    ).rejects.toMatchObject({
+      kind: 'server',
+      message: 'The server had an error. Try again in a moment.',
+    });
+  });
+
+  it('shows red Backend offline dot with failure reason in hover tooltip when /api/health fails', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('Network error'));
+    renderApp('/test');
+
+    const healthEl = screen.getByTestId('backend-health');
+    await waitFor(() => {
+      expect(healthEl).toHaveTextContent('Backend offline');
+    });
+    expect(healthEl.querySelector('.health-dot--offline')).not.toBeNull();
+    expect(healthEl.getAttribute('title')).toMatch(/Cannot reach the server/i);
   });
 });
