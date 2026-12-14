@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { RoomAgentDispatch, RoomConfiguration } from '@livekit/protocol';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, RoomAgentDispatch, RoomConfiguration } from 'livekit-server-sdk';
 import { z } from 'zod';
 
 const tokenRequestSchema = z.object({
