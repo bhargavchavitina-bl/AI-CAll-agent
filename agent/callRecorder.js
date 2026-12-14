@@ -16,14 +16,13 @@ export function parseRoomCallMetadata(rawMetadata) {
 
   try {
     const parsed = JSON.parse(rawMetadata);
+    const rawName = parsed?.firstName ?? parsed?.customerFirstName;
     return {
       direction: parsed?.direction === 'outbound' ? 'outbound' : 'test',
       callId: typeof parsed?.callId === 'string' ? parsed.callId : null,
       purpose: typeof parsed?.purpose === 'string' ? parsed.purpose : null,
       customerFirstName:
-        typeof parsed?.customerFirstName === 'string' && parsed.customerFirstName.trim()
-          ? parsed.customerFirstName.trim()
-          : null,
+        typeof rawName === 'string' && rawName.trim() ? rawName.trim() : null,
     };
   } catch {
     return {

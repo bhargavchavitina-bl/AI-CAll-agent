@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RoomAgentDispatch, RoomConfiguration } from '@livekit/protocol';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { AccessToken } from 'livekit-server-sdk';
@@ -63,6 +64,10 @@ export function createTokenRouter({ config, rateLimitMax = 30 } = {}) {
         canPublish: true,
         canSubscribe: true,
         canPublishData: true,
+      });
+
+      at.roomConfig = new RoomConfiguration({
+        agents: [new RoomAgentDispatch({ agentName: 'telecom-agent' })],
       });
 
       const token = await at.toJwt();

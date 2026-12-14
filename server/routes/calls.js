@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { RoomServiceClient, SipClient } from 'livekit-server-sdk';
+import { AgentDispatchClient, RoomServiceClient, SipClient } from 'livekit-server-sdk';
 import { z } from 'zod';
 import { logger } from '../lib/logger.js';
 import {
@@ -18,102 +18,33 @@ export const ALLOWED_CALL_PURPOSES = [
   'Ticket update',
 ];
 
-const createCallSchema = z.object({
-  phoneNumber: z
-    .string()
-    .trim()
-    .regex(E164_PHONE_REGEX, 'Phone number must be in E.164 format (e.g. +919876543210)'),
-  purpose: z.enum(ALLOWED_CALL_PURPOSES, {
-    errorMap: () => ({
-      message: `purpose must be one of: ${ALLOWED_CALL_PURPOSES.join(', ')}`,
-    }),
-  }),
-  customerFirstName: z
-    .string()
-    .trim()
-    .max(40, 'First name must be 40 characters or fewer')
-    .optional()
-    .default(''),
-  consent: z.literal(true, {
-    errorMap: () => ({
-      message: 'Explicit customer consent (consent: true) is required to place an outbound call',
-    }),
+const TELECOM_AGENT_NAME = 'telecom-agent';
+
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(
+    E164_PHONE_REGEX,
+    'Phone number must be in E.164 format (+ followed by 8 to 15 digits, e.g. +919876543210).'
+  );
+
+const purposeSchema = z.enum(ALLOWED_CALL_PURPOSES, {
+  errorMap: () => ({
+    message: `purpose must be one of: ${ALLOWED_CALL_PURPOSES.join(', ')}`,
   }),
 });
+
+const firstNameSchema = z
+  .string()
+  .trim()
+  .max(40, 'First name must be 40 characters or fewer')
+  .optional()
+  .default('');
 
 const uuidSchema = z.string().uuid();
 
 const SAFE_CALL_COLUMNS =
-  'id, room_name, direction, phone_masked, purpose, customer_first_name, status, outcome, failure_reason, started_at, answered_at, ended_at, duration_seconds, dnd_status, consent_recorded';
-
-const listCallsQuerySchema = z.object({
-  direction: z.enum(['test', 'outbound']).optional(),
-  outcome: z.string().trim().min(1).max(40).optional(),
-  from: z.string().trim().optional(),
-  to: z.string().trim().optional(),
-  search: z.string().trim().max(80).optional(),
-  page: z.coerce.number().int().min(1).default(1),
-});
-
-function parseDateBound(raw, boundary) {
-  if (!raw) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    const suffix = boundary === 'start' ? 'T00:00:00.000+05:30' : 'T23:59:59.999+05:30';
-    const parsed = new Date(`${raw}${suffix}`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-  }
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-}
-
-function formatIstForExport(isoString) {
-  if (!isoString) return 'N/A';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return 'N/A';
-  return `${new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-    hour12: true,
-  }).format(date)} IST`;
-}
-
-function formatDurationForExport(seconds) {
-  if (typeof seconds !== 'number' || Number.isNaN(seconds)) return 'N/A';
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function formatCallTranscriptTxt(call, turns) {
-  const header = [
-    `Call ID: ${call.id}`,
-    `Room: ${call.room_name}`,
-    `Direction: ${call.direction === 'outbound' ? 'Outbound' : 'Test'}`,
-    `Number: ${call.direction === 'test' ? 'Browser' : call.phone_masked || 'N/A'}`,
-    ...(call.purpose ? [`Purpose: ${call.purpose}`] : []),
-    ...(call.customer_first_name ? [`Customer: ${call.customer_first_name}`] : []),
-    `Started: ${formatIstForExport(call.started_at)}`,
-    `Duration: ${formatDurationForExport(call.duration_seconds)}`,
-    `Status: ${call.status}${call.outcome ? ` (${call.outcome})` : ''}`,
-    '------------------------------------------------------------',
-  ];
-
-  const lines = turns.map((turn) => {
-    const label = turn.speaker === 'customer' ? 'Customer' : 'Agent';
-    const time = formatIstForExport(turn.created_at);
-    const latency = typeof turn.latency_ms === 'number' ? ` [${turn.latency_ms} ms]` : '';
-    const line = `#${turn.turn_index + 1} [${time}] ${label}${latency}: ${turn.text}`;
-    if (Array.isArray(turn.sources) && turn.sources.length > 0) {
-      const refs = turn.sources
-        .map((s) => `${s.source_file} p.${s.page} (${s.evidence_level})`)
-        .join('; ');
-      return `${line}\n  Sources: ${refs}`;
-    }
-    return line;
-  });
-
-  return `${[...header, ...lines].join('\n')}\n`;
-}
+  'id, room_name, phone_masked, status, failure_reason, started_at, answered_at, ended_at';
 
 function toLiveKitHttpHost(wsOrHttpUrl) {
   return wsOrHttpUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
@@ -122,33 +53,54 @@ function toLiveKitHttpHost(wsOrHttpUrl) {
 export function createDefaultSipService(config) {
   const host = toLiveKitHttpHost(config.livekit.url);
   const roomClient = new RoomServiceClient(host, config.livekit.apiKey, config.livekit.apiSecret);
+  const dispatchClient = new AgentDispatchClient(
+    host,
+    config.livekit.apiKey,
+    config.livekit.apiSecret
+  );
   const sipClient = new SipClient(host, config.livekit.apiKey, config.livekit.apiSecret);
 
   return {
-    async dispatchOutboundCall({ roomName, phoneNumber, callId, purpose, customerFirstName }) {
-      const trunkId = config.livekit.sipTrunkId;
+    isConfigured() {
+      return Boolean(config.livekit?.sipOutboundTrunkId);
+    },
+
+    async dispatchOutboundCall({ roomName, phone, callId, purpose, firstName, onStatusUpdate }) {
+      const trunkId = config.livekit?.sipOutboundTrunkId;
       if (!trunkId) {
-        const err = new Error('LIVEKIT_SIP_TRUNK_ID is not configured on the server');
-        err.statusCode = 503;
-        err.code = 'SIP_TRUNK_NOT_CONFIGURED';
-        throw err;
+        return { configured: false };
       }
+
+      const metadata = JSON.stringify({
+        direction: 'outbound',
+        purpose,
+        firstName: firstName || '',
+        callId,
+      });
 
       await roomClient.createRoom({
         name: roomName,
-        metadata: JSON.stringify({
-          direction: 'outbound',
-          callId,
-          purpose,
-          customerFirstName,
-        }),
+        metadata,
       });
 
-      await sipClient.createSipParticipant(trunkId, phoneNumber, roomName, {
-        participantIdentity: `sip-${callId.slice(0, 8)}`,
-        participantName: customerFirstName || 'Customer',
-        waitUntilAnswered: false,
-      });
+      await dispatchClient.createDispatch(roomName, TELECOM_AGENT_NAME, { metadata });
+      await onStatusUpdate?.('ringing');
+
+      // Kick off SIP participant dialing without blocking the HTTP response so UI polling tracks Dialing -> Ringing -> Connected -> Ended.
+      void sipClient
+        .createSipParticipant(trunkId, phone, roomName, {
+          participantIdentity: `sip-${callId.slice(0, 8)}`,
+          participantName: firstName || 'Customer',
+          waitUntilAnswered: true,
+        })
+        .then(async () => {
+          await onStatusUpdate?.('connected');
+        })
+        .catch(async (err) => {
+          await onStatusUpdate?.('failed', err?.message || 'sip_dial_failed');
+        });
+
+      return { configured: true };
     },
   };
 }
@@ -159,70 +111,93 @@ export function createCallsRouter({
   sipService,
   dndCheck = dnd_check,
   nowFn = () => new Date(),
-  postRateLimitMax = 20,
+  postRateLimitMax = 10,
   perNumberHourlyMax = 3,
   log = logger,
 } = {}) {
   const router = express.Router();
   const resolvedSipService = sipService || createDefaultSipService(config);
 
-  const postLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
+  const ipLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
     max: postRateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
-      error: 'Too many outbound call requests from this IP. Please try again later.',
+      error: 'Too many calls to this number. Try again later.',
       code: 'RATE_LIMITED',
     },
   });
 
-  // POST /api/calls — Place an outbound call with full server-side safety enforcement
-  router.post('/', postLimiter, async (req, res, next) => {
+  // Strict validation order 2–5 before IP rate-limiter (step 1 is adminAuthMiddleware)
+  function validateCallPreconditions(req, res, next) {
+    const body = req.body || {};
+
+    // 2. Consent check
+    if (body.consent !== true) {
+      return res.status(400).json({
+        error: 'Please confirm the customer has agreed to receive this call.',
+        code: 'CONSENT_REQUIRED',
+      });
+    }
+
+    // 3. E.164 phone format check
+    const rawPhone = typeof body.phone === 'string' ? body.phone : '';
+    const parsedPhone = phoneSchema.safeParse(rawPhone);
+    if (!parsedPhone.success) {
+      return res.status(400).json({
+        error: parsedPhone.error.issues[0]?.message || 'Invalid E.164 phone number.',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    // 4. Allowed purpose & optional firstName check
+    const parsedPurpose = purposeSchema.safeParse(body.purpose);
+    if (!parsedPurpose.success) {
+      return res.status(400).json({
+        error: parsedPurpose.error.issues[0]?.message || 'Invalid call purpose.',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const parsedName = firstNameSchema.safeParse(body.firstName);
+    if (!parsedName.success) {
+      return res.status(400).json({
+        error: parsedName.error.issues[0]?.message || 'Invalid first name.',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    // 5. IST calling-hours guard (09:00–20:00)
+    const hoursCheck = isWithinCallingHours({
+      now: nowFn(),
+      start: config.calling.hoursStart,
+      end: config.calling.hoursEnd,
+      timeZone: config.calling.timeZone,
+    });
+    if (!hoursCheck.allowed) {
+      return res.status(403).json({
+        error: 'Calls can only be placed between 9:00 AM and 8:00 PM IST.',
+        code: 'OUTSIDE_CALLING_HOURS',
+      });
+    }
+
+    req.validatedCall = {
+      phone: parsedPhone.data,
+      purpose: parsedPurpose.data,
+      firstName: parsedName.data,
+    };
+    return next();
+  }
+
+  // POST /api/calls — Place an outbound call with ordered server-side safety enforcement
+  router.post('/', validateCallPreconditions, ipLimiter, async (req, res, next) => {
     try {
-      const parsed = createCallSchema.safeParse(req.body || {});
-      if (!parsed.success) {
-        const err = new Error(parsed.error.issues[0]?.message || 'Invalid call request payload');
-        err.statusCode = 400;
-        err.code = 'VALIDATION_ERROR';
-        err.details = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
-        return next(err);
-      }
+      const { phone, purpose, firstName } = req.validatedCall;
+      const phoneMasked = maskPhoneNumber(phone);
+      const phoneHash = hashPhoneNumber(phone);
 
-      const { phoneNumber, purpose, customerFirstName } = parsed.data;
-      const phoneMasked = maskPhoneNumber(phoneNumber);
-      const phoneHash = hashPhoneNumber(phoneNumber);
-
-      // 1. Calling-hours guard (09:00–20:00 IST)
-      const hoursCheck = isWithinCallingHours({
-        now: nowFn(),
-        start: config.calling.hoursStart,
-        end: config.calling.hoursEnd,
-        timeZone: config.calling.timeZone,
-      });
-      if (!hoursCheck.allowed) {
-        return res.status(403).json({
-          error: `Outbound calls are allowed only between ${config.calling.hoursStart} and ${config.calling.hoursEnd} IST (${hoursCheck.timeZone}). Current time is ${hoursCheck.currentTime}.`,
-          code: 'OUTSIDE_CALLING_HOURS',
-        });
-      }
-
-      // 2. Pluggable DND check
-      const dnd = await dndCheck({
-        phoneNumber,
-        phoneHash,
-        provider: config.calling.dndProvider,
-      });
-      if (dnd.blocked) {
-        log.warn({ phoneMasked, dndStatus: dnd.status }, 'Blocked outbound call due to DND list');
-        return res.status(403).json({
-          error: 'Outbound call blocked: destination number is on the DND list.',
-          code: 'DND_BLOCKED',
-          dndStatus: dnd.status,
-        });
-      }
-
-      // 3. Per-destination-number hourly rate limit (e.g. max 3 calls/hour)
+      // 6. Per-destination-number hourly rate limit (max 3/hr)
       const oneHourAgoIso = new Date(nowFn().getTime() - 60 * 60 * 1000).toISOString();
       const { count, error: countErr } = await supabaseClient
         .from('calls')
@@ -235,12 +210,27 @@ export function createCallsRouter({
       }
       if ((count ?? 0) >= perNumberHourlyMax) {
         return res.status(429).json({
-          error: `Rate limit exceeded for ${phoneMasked}: maximum ${perNumberHourlyMax} calls per hour allowed.`,
+          error: 'Too many calls to this number. Try again later.',
           code: 'NUMBER_RATE_LIMITED',
         });
       }
 
-      const roomName = `outbound-${randomUUID().slice(0, 8)}`;
+      // 7. Pluggable DND check
+      const dnd = await dndCheck({
+        phoneNumber: phone,
+        phoneHash,
+        provider: config.calling.dndProvider,
+      });
+      if (dnd.blocked) {
+        log.warn({ phoneMasked, dndStatus: dnd.status }, 'Blocked outbound call due to DND list');
+        return res.status(403).json({
+          error: 'Outbound call blocked: destination number is on the DND list.',
+          code: 'DND_BLOCKED',
+          dndStatus: dnd.status,
+        });
+      }
+
+      const roomName = `call-${randomUUID().slice(0, 8)}`;
       const startedAtIso = nowFn().toISOString();
 
       const { data: created, error: insertErr } = await supabaseClient
@@ -251,32 +241,65 @@ export function createCallsRouter({
           phone_masked: phoneMasked,
           phone_hash: phoneHash,
           purpose,
-          customer_first_name: customerFirstName || null,
+          customer_first_name: firstName || null,
           status: 'dialing',
           dnd_status: dnd.status,
           consent_recorded: true,
           started_at: startedAtIso,
         })
-        .select('id, room_name, status, phone_masked, purpose, customer_first_name, dnd_status, started_at')
+        .select('id, room_name, status, phone_masked, dnd_status, started_at')
         .single();
 
       if (insertErr) {
         return next(new Error(`Failed to create call record: ${insertErr.message}`));
       }
 
+      const updateStatus = async (status, failureReason = null) => {
+        const patch = { status };
+        if (status === 'connected') {
+          patch.answered_at = nowFn().toISOString();
+        }
+        if (status === 'failed') {
+          patch.outcome = 'failed';
+          patch.failure_reason = failureReason;
+          patch.ended_at = nowFn().toISOString();
+        }
+        await supabaseClient.from('calls').update(patch).eq('id', created.id);
+      };
+
+      const trunkConfigured =
+        typeof resolvedSipService.isConfigured === 'function'
+          ? resolvedSipService.isConfigured()
+          : Boolean(config.livekit?.sipOutboundTrunkId);
+
+      if (!trunkConfigured) {
+        await updateStatus('failed', 'sip_not_configured');
+        log.info(
+          { callId: created.id, roomName, phoneMasked, purpose, dndStatus: dnd.status },
+          'Outbound call recorded as failed (sip_not_configured)'
+        );
+
+        return res.status(202).json({
+          id: created.id,
+          roomName: created.room_name,
+          status: 'failed',
+          failureReason: 'sip_not_configured',
+          phoneMasked: created.phone_masked,
+          dndStatus: created.dnd_status,
+          dndWarning: dnd.warning || null,
+          startedAt: created.started_at,
+        });
+      }
+
       try {
         await resolvedSipService.dispatchOutboundCall({
           roomName,
-          phoneNumber,
+          phone,
           callId: created.id,
           purpose,
-          customerFirstName,
+          firstName,
+          onStatusUpdate: updateStatus,
         });
-
-        await supabaseClient
-          .from('calls')
-          .update({ status: 'ringing' })
-          .eq('id', created.id);
 
         log.info(
           { callId: created.id, roomName, phoneMasked, purpose, dndStatus: dnd.status },
@@ -286,23 +309,14 @@ export function createCallsRouter({
         return res.status(201).json({
           id: created.id,
           roomName: created.room_name,
-          status: 'ringing',
+          status: 'dialing',
           phoneMasked: created.phone_masked,
           dndStatus: created.dnd_status,
           dndWarning: dnd.warning || null,
           startedAt: created.started_at,
         });
       } catch (sipErr) {
-        await supabaseClient
-          .from('calls')
-          .update({
-            status: 'failed',
-            outcome: 'failed',
-            failure_reason: sipErr.message,
-            ended_at: new Date().toISOString(),
-          })
-          .eq('id', created.id);
-
+        await updateStatus('failed', sipErr.message);
         log.warn(
           { callId: created.id, roomName, phoneMasked, reason: sipErr.message },
           'Outbound SIP dispatch failed'
@@ -312,6 +326,8 @@ export function createCallsRouter({
           id: created.id,
           roomName: created.room_name,
           status: 'failed',
+          failureReason: sipErr.message,
+          phoneMasked: created.phone_masked,
           error: sipErr.message,
           code: sipErr.code || 'SIP_DISPATCH_FAILED',
         });
@@ -321,198 +337,7 @@ export function createCallsRouter({
     }
   });
 
-  // GET /api/calls — Searchable, filterable, paginated call history (20 per page, newest first)
-  router.get('/', async (req, res, next) => {
-    try {
-      const parsedQuery = listCallsQuerySchema.safeParse(req.query || {});
-      if (!parsedQuery.success) {
-        const err = new Error(parsedQuery.error.issues[0]?.message || 'Invalid list query parameters');
-        err.statusCode = 400;
-        err.code = 'VALIDATION_ERROR';
-        return next(err);
-      }
-
-      const { direction, outcome, from, to, search, page } = parsedQuery.data;
-      const pageSize = 20;
-      const offset = (page - 1) * pageSize;
-
-      let query = supabaseClient
-        .from('calls')
-        .select(SAFE_CALL_COLUMNS, { count: 'exact' })
-        .order('started_at', { ascending: false });
-
-      if (direction) {
-        query = query.eq('direction', direction);
-      }
-      if (outcome) {
-        query = query.eq('outcome', outcome);
-      }
-
-      const fromIso = parseDateBound(from, 'start');
-      if (from && !fromIso) {
-        const err = new Error('Invalid "from" date filter');
-        err.statusCode = 400;
-        err.code = 'VALIDATION_ERROR';
-        return next(err);
-      }
-      if (fromIso) {
-        query = query.gte('started_at', fromIso);
-      }
-
-      const toIso = parseDateBound(to, 'end');
-      if (to && !toIso) {
-        const err = new Error('Invalid "to" date filter');
-        err.statusCode = 400;
-        err.code = 'VALIDATION_ERROR';
-        return next(err);
-      }
-      if (toIso) {
-        query = query.lte('started_at', toIso);
-      }
-
-      if (search) {
-        const cleanSearch = search.replace(/[,()%]/g, '').trim();
-        if (cleanSearch) {
-          query = query.or(
-            `room_name.ilike.%${cleanSearch}%,phone_masked.ilike.%${cleanSearch}%`
-          );
-        }
-      }
-
-      const { data, count, error } = await query.range(offset, offset + pageSize - 1);
-      if (error) {
-        return next(new Error(`Failed to list calls: ${error.message}`));
-      }
-
-      const total = count ?? (data ? data.length : 0);
-      return res.status(200).json({
-        calls: data || [],
-        page,
-        pageSize,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / pageSize)),
-      });
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // GET /api/calls/:id/turns — Transcript turns ordered by turn_index
-  router.get('/:id/turns', async (req, res, next) => {
-    try {
-      const parsedId = uuidSchema.safeParse(req.params.id);
-      if (!parsedId.success) {
-        const err = new Error('Call id must be a valid UUID');
-        err.statusCode = 400;
-        err.code = 'INVALID_CALL_ID';
-        return next(err);
-      }
-
-      const { data: call, error: callErr } = await supabaseClient
-        .from('calls')
-        .select(SAFE_CALL_COLUMNS)
-        .eq('id', parsedId.data)
-        .maybeSingle();
-
-      if (callErr) {
-        return next(new Error(`Failed to fetch call: ${callErr.message}`));
-      }
-      if (!call) {
-        return res.status(404).json({ error: 'Call not found', code: 'CALL_NOT_FOUND' });
-      }
-
-      const revealRequested = req.query.reveal === 'true';
-      if (revealRequested) {
-        log.warn(
-          { callId: call.id, phoneMasked: call.phone_masked },
-          'Admin requested phone reveal on transcript turns; plaintext phone numbers are not stored in DB'
-        );
-      }
-
-      const { data: turns, error: turnsErr } = await supabaseClient
-        .from('call_turns')
-        .select('id, call_id, turn_index, speaker, text, sources, latency_ms, created_at')
-        .eq('call_id', parsedId.data)
-        .order('turn_index', { ascending: true });
-
-      if (turnsErr) {
-        return next(new Error(`Failed to fetch call turns: ${turnsErr.message}`));
-      }
-
-      return res.status(200).json({
-        call: {
-          ...call,
-          ...(revealRequested ? { reveal_unavailable: true } : {}),
-        },
-        turns: turns || [],
-      });
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // GET /api/calls/:id/export?format=txt — Plain-text transcript download with masked phone numbers
-  router.get('/:id/export', async (req, res, next) => {
-    try {
-      const parsedId = uuidSchema.safeParse(req.params.id);
-      if (!parsedId.success) {
-        const err = new Error('Call id must be a valid UUID');
-        err.statusCode = 400;
-        err.code = 'INVALID_CALL_ID';
-        return next(err);
-      }
-
-      const format = String(req.query.format || 'txt').toLowerCase();
-      if (format !== 'txt') {
-        const err = new Error('Unsupported export format. Only format=txt is supported.');
-        err.statusCode = 400;
-        err.code = 'UNSUPPORTED_EXPORT_FORMAT';
-        return next(err);
-      }
-
-      const { data: call, error: callErr } = await supabaseClient
-        .from('calls')
-        .select(SAFE_CALL_COLUMNS)
-        .eq('id', parsedId.data)
-        .maybeSingle();
-
-      if (callErr) {
-        return next(new Error(`Failed to fetch call for export: ${callErr.message}`));
-      }
-      if (!call) {
-        return res.status(404).json({ error: 'Call not found', code: 'CALL_NOT_FOUND' });
-      }
-
-      const revealRequested = req.query.reveal === 'true';
-      if (revealRequested) {
-        log.warn(
-          { callId: call.id, phoneMasked: call.phone_masked },
-          'Admin requested phone reveal on transcript export; plaintext phone numbers are not stored in DB'
-        );
-      }
-
-      const { data: turns, error: turnsErr } = await supabaseClient
-        .from('call_turns')
-        .select('id, call_id, turn_index, speaker, text, sources, latency_ms, created_at')
-        .eq('call_id', parsedId.data)
-        .order('turn_index', { ascending: true });
-
-      if (turnsErr) {
-        return next(new Error(`Failed to fetch call turns for export: ${turnsErr.message}`));
-      }
-
-      const safeRoom = String(call.room_name || call.id).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const txtBody = formatCallTranscriptTxt(call, turns || []);
-
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="transcript-${safeRoom}.txt"`);
-      return res.status(200).send(txtBody);
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // GET /api/calls/:id — Call metadata & live status (used for 2s polling)
+  // GET /api/calls/:id — Call status & masked metadata (used for 2s polling)
   router.get('/:id', async (req, res, next) => {
     try {
       const parsedId = uuidSchema.safeParse(req.params.id);
@@ -536,19 +361,15 @@ export function createCallsRouter({
         return res.status(404).json({ error: 'Call not found', code: 'CALL_NOT_FOUND' });
       }
 
-      const revealRequested = req.query.reveal === 'true';
-      if (revealRequested) {
-        log.warn(
-          { callId: data.id, phoneMasked: data.phone_masked },
-          'Admin requested phone reveal; plaintext phone numbers are not stored in DB'
-        );
-      }
-
       return res.status(200).json({
-        call: {
-          ...data,
-          ...(revealRequested ? { reveal_unavailable: true } : {}),
-        },
+        id: data.id,
+        roomName: data.room_name,
+        status: data.status,
+        failureReason: data.failure_reason,
+        phoneMasked: data.phone_masked,
+        startedAt: data.started_at,
+        answeredAt: data.answered_at,
+        endedAt: data.ended_at,
       });
     } catch (err) {
       return next(err);

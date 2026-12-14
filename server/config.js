@@ -21,7 +21,7 @@ const envSchema = z.object({
   LIVEKIT_URL: z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL'),
   LIVEKIT_API_KEY: z.string().min(1, 'LIVEKIT_API_KEY is required'),
   LIVEKIT_API_SECRET: z.string().min(1, 'LIVEKIT_API_SECRET is required'),
-  LIVEKIT_SIP_TRUNK_ID: optionalString,
+  LIVEKIT_SIP_OUTBOUND_TRUNK_ID: optionalString,
 
   ADMIN_API_KEY: z
     .string()
@@ -137,7 +137,7 @@ export function loadConfig(env = process.env) {
       url: data.LIVEKIT_URL,
       apiKey: data.LIVEKIT_API_KEY,
       apiSecret: data.LIVEKIT_API_SECRET,
-      sipTrunkId: data.LIVEKIT_SIP_TRUNK_ID,
+      sipOutboundTrunkId: data.LIVEKIT_SIP_OUTBOUND_TRUNK_ID,
     }),
     admin: Object.freeze({
       apiKey: data.ADMIN_API_KEY,

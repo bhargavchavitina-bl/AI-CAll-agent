@@ -6,7 +6,6 @@ import { fetchHealth } from '../lib/api.js';
 const NAV_ITEMS = [
   { to: '/test', label: 'Test Agent' },
   { to: '/outbound', label: 'Outbound Calls' },
-  { to: '/transcripts', label: 'Transcripts' },
 ];
 
 export default function Sidebar({ isOpen, onClose }) {

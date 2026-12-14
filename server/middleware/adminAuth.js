@@ -15,7 +15,7 @@ export function createAdminAuthMiddleware({ adminApiKey }) {
     const provided = req.get('x-admin-key');
     if (!provided || typeof provided !== 'string') {
       return res.status(401).json({
-        error: 'Unauthorized: missing x-admin-key header',
+        error: 'Unauthorized. Check the admin key and try again.',
         code: 'UNAUTHORIZED',
       });
     }
@@ -23,7 +23,7 @@ export function createAdminAuthMiddleware({ adminApiKey }) {
     const providedDigest = sha256Digest(provided.trim());
     if (!timingSafeEqual(expectedDigest, providedDigest)) {
       return res.status(401).json({
-        error: 'Unauthorized: invalid admin key',
+        error: 'Unauthorized. Check the admin key and try again.',
         code: 'UNAUTHORIZED',
       });
     }

@@ -21,7 +21,7 @@ const baseConfig = {
     url: 'wss://example.livekit.cloud',
     apiKey: 'API_TEST_KEY',
     apiSecret: 'TEST_SECRET_VALUE_AT_LEAST_32_CHARS_LONG',
-    sipTrunkId: 'ST_TEST_TRUNK',
+    sipOutboundTrunkId: 'ST_TEST_TRUNK',
   },
   supabase: {
     url: 'https://example.supabase.co',
@@ -290,57 +290,52 @@ describe('Outbound Calls API (/api/calls)', () => {
     expect(wrong.status).toBe(401);
   });
 
-  it('rejects invalid phone, disallowed purpose, or missing consent (400)', async () => {
-    const app = createApp({
-      config: baseConfig,
-      supabaseClient: createMockSupabase(),
-      vectorStore: mockVectorStore,
-      sipService: { dispatchOutboundCall: vi.fn() },
-      nowFn: validNow,
-      log: createLoggerSpy(),
-    });
-
-    const badPhone = await request(app)
-      .post('/api/calls')
-      .set('x-admin-key', ADMIN_KEY)
-      .send({ phoneNumber: '9876543210', purpose: 'Plan information', consent: true });
-    expect(badPhone.status).toBe(400);
-
-    const badPurpose = await request(app)
-      .post('/api/calls')
-      .set('x-admin-key', ADMIN_KEY)
-      .send({ phoneNumber: '+919876543210', purpose: 'Sales pitch', consent: true });
-    expect(badPurpose.status).toBe(400);
-
-    const noConsent = await request(app)
-      .post('/api/calls')
-      .set('x-admin-key', ADMIN_KEY)
-      .send({ phoneNumber: '+919876543210', purpose: 'Plan information', consent: false });
-    expect(noConsent.status).toBe(400);
-  });
-
-  it('blocks calls outside 09:00–20:00 IST (403)', async () => {
+  it('enforces exact validation order: consent -> E.164 phone -> purpose -> IST hours', async () => {
     const afterHours = () => new Date('2026-04-15T15:30:00Z'); // 21:00 IST
     const app = createApp({
       config: baseConfig,
       supabaseClient: createMockSupabase(),
       vectorStore: mockVectorStore,
-      sipService: { dispatchOutboundCall: vi.fn() },
+      sipService: { dispatchOutboundCall: vi.fn(), isConfigured: () => true },
       nowFn: afterHours,
       log: createLoggerSpy(),
     });
 
-    const res = await request(app)
+    // Step 2: consent runs before E.164/purpose/hours even when phone is invalid and time is after-hours
+    const noConsent = await request(app)
+      .post('/api/calls')
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ phone: 'bad', purpose: 'Sales pitch', consent: false });
+    expect(noConsent.status).toBe(400);
+    expect(noConsent.body.code).toBe('CONSENT_REQUIRED');
+
+    // Step 3: E.164 phone runs before purpose & hours
+    const badPhone = await request(app)
+      .post('/api/calls')
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ phone: '9876543210', purpose: 'Sales pitch', consent: true });
+    expect(badPhone.status).toBe(400);
+    expect(badPhone.body.error).toMatch(/E\.164/i);
+
+    // Step 4: purpose runs before hours
+    const badPurpose = await request(app)
+      .post('/api/calls')
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ phone: '+919876543210', purpose: 'Sales pitch', consent: true });
+    expect(badPurpose.status).toBe(400);
+
+    // Step 5: outside IST calling hours rejected with exact message
+    const hoursRes = await request(app)
       .post('/api/calls')
       .set('x-admin-key', ADMIN_KEY)
       .send({
-        phoneNumber: '+919876543210',
+        phone: '+919876543210',
         purpose: 'Network support follow-up',
         consent: true,
       });
-
-    expect(res.status).toBe(403);
-    expect(res.body.code).toBe('OUTSIDE_CALLING_HOURS');
+    expect(hoursRes.status).toBe(403);
+    expect(hoursRes.body.code).toBe('OUTSIDE_CALLING_HOURS');
+    expect(hoursRes.body.error).toBe('Calls can only be placed between 9:00 AM and 8:00 PM IST.');
   });
 
   it('blocks DND-listed numbers when provider returns blocked (403)', async () => {
@@ -348,7 +343,7 @@ describe('Outbound Calls API (/api/calls)', () => {
       config: baseConfig,
       supabaseClient: createMockSupabase(),
       vectorStore: mockVectorStore,
-      sipService: { dispatchOutboundCall: vi.fn() },
+      sipService: { dispatchOutboundCall: vi.fn(), isConfigured: () => true },
       dndCheck: async () => ({ status: 'listed', blocked: true, warning: 'On DND' }),
       nowFn: validNow,
       log: createLoggerSpy(),
@@ -358,7 +353,7 @@ describe('Outbound Calls API (/api/calls)', () => {
       .post('/api/calls')
       .set('x-admin-key', ADMIN_KEY)
       .send({
-        phoneNumber: '+919876543210',
+        phone: '+919876543210',
         purpose: 'Ticket update',
         consent: true,
       });
@@ -367,24 +362,78 @@ describe('Outbound Calls API (/api/calls)', () => {
     expect(res.body.code).toBe('DND_BLOCKED');
   });
 
-  it('places an outbound call with masked/hashed phone storage, enforces 3/hr per-number limit, and logs ?reveal=true', async () => {
+  it('records calls row as failed/sip_not_configured and returns HTTP 202 when trunk ID is empty', async () => {
+    const emptyTrunkConfig = {
+      ...baseConfig,
+      livekit: {
+        ...baseConfig.livekit,
+        sipOutboundTrunkId: '',
+      },
+    };
     const db = createMockSupabase();
-    const sipDispatch = vi.fn().mockResolvedValue(undefined);
+    const logSpy = createLoggerSpy();
+
+    const app = createApp({
+      config: emptyTrunkConfig,
+      supabaseClient: db,
+      vectorStore: mockVectorStore,
+      nowFn: validNow,
+      log: logSpy,
+    });
+
+    const res = await request(app)
+      .post('/api/calls')
+      .set('x-admin-key', ADMIN_KEY)
+      .send({
+        phone: '+919876543210',
+        purpose: 'Network support follow-up',
+        firstName: 'Aarav',
+        consent: true,
+      });
+
+    expect(res.status).toBe(202);
+    expect(res.body.status).toBe('failed');
+    expect(res.body.failureReason).toBe('sip_not_configured');
+    expect(res.body.phoneMasked).toBe('XXXXXXXX3210');
+    expect(res.body.roomName).toMatch(/^call-/);
+    expect(JSON.stringify(res.body)).not.toContain('9876543210');
+
+    expect(db.rows).toHaveLength(1);
+    expect(db.rows[0].status).toBe('failed');
+    expect(db.rows[0].failure_reason).toBe('sip_not_configured');
+    expect(JSON.stringify(db.rows)).not.toContain('9876543210');
+
+    const getRes = await request(app)
+      .get(`/api/calls/${res.body.id}`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body).toMatchObject({
+      id: res.body.id,
+      roomName: res.body.roomName,
+      status: 'failed',
+      failureReason: 'sip_not_configured',
+      phoneMasked: 'XXXXXXXX3210',
+    });
+  });
+
+  it('dispatches outbound call with masked/hashed storage and enforces 3/hr number & 10/hr IP rate limits', async () => {
+    const db = createMockSupabase();
+    const sipDispatch = vi.fn().mockResolvedValue({ configured: true });
     const logSpy = createLoggerSpy();
 
     const app = createApp({
       config: baseConfig,
       supabaseClient: db,
       vectorStore: mockVectorStore,
-      sipService: { dispatchOutboundCall: sipDispatch },
+      sipService: { dispatchOutboundCall: sipDispatch, isConfigured: () => true },
       nowFn: validNow,
       log: logSpy,
     });
 
     const payload = {
-      phoneNumber: '+919876543210',
+      phone: '+919876543210',
       purpose: 'Network support follow-up',
-      customerFirstName: 'Aarav',
+      firstName: 'Aarav',
       consent: true,
     };
 
@@ -395,9 +444,10 @@ describe('Outbound Calls API (/api/calls)', () => {
 
     expect(res1.status).toBe(201);
     expect(res1.body.phoneMasked).toBe('XXXXXXXX3210');
+    expect(res1.body.roomName).toMatch(/^call-/);
     expect(res1.body.dndStatus).toBe('not_checked');
     expect(res1.body.dndWarning).toMatch(/not configured/i);
-    expect(res1.body.status).toBe('ringing');
+    expect(res1.body.status).toBe('dialing');
     expect(JSON.stringify(res1.body)).not.toContain('+919876543210');
     expect(sipDispatch).toHaveBeenCalledTimes(1);
 
@@ -406,14 +456,21 @@ describe('Outbound Calls API (/api/calls)', () => {
     expect(db.rows[0].phone_hash).toBe(hashPhoneNumber('+919876543210'));
     expect(JSON.stringify(logSpy.entries)).not.toContain('+919876543210');
 
-    // Poll GET /api/calls/:id with ?reveal=true
+    // Poll GET /api/calls/:id returns camelCase DTO with masked phone
     const statusRes = await request(app)
-      .get(`/api/calls/${res1.body.id}?reveal=true`)
+      .get(`/api/calls/${res1.body.id}`)
       .set('x-admin-key', ADMIN_KEY);
     expect(statusRes.status).toBe(200);
-    expect(statusRes.body.call.phone_masked).toBe('XXXXXXXX3210');
-    expect(statusRes.body.call.reveal_unavailable).toBe(true);
-    expect(logSpy.entries.some((e) => e.level === 'warn' && /reveal/i.test(e.msg))).toBe(true);
+    expect(statusRes.body).toEqual({
+      id: res1.body.id,
+      roomName: res1.body.roomName,
+      status: 'dialing',
+      failureReason: null,
+      phoneMasked: 'XXXXXXXX3210',
+      startedAt: res1.body.startedAt,
+      answeredAt: null,
+      endedAt: null,
+    });
 
     // Calls 2 and 3 succeed; call 4 hits per-number hourly limit (3)
     const res2 = await request(app).post('/api/calls').set('x-admin-key', ADMIN_KEY).send(payload);
@@ -424,114 +481,45 @@ describe('Outbound Calls API (/api/calls)', () => {
     expect(res3.status).toBe(201);
     expect(res4.status).toBe(429);
     expect(res4.body.code).toBe('NUMBER_RATE_LIMITED');
+
+    // Removed transcript routes no longer exist
+    const removedList = await request(app).get('/api/calls').set('x-admin-key', ADMIN_KEY);
+    expect(removedList.status).toBe(404);
   });
 
-  it('lists calls newest-first with filters, search, 20/page pagination, and returns ordered turns', async () => {
-    const seededCalls = Array.from({ length: 23 }, (_, idx) => {
-      const idNum = String(idx + 1).padStart(2, '0');
-      const isTest = idx % 2 === 0;
-      const day = String(Math.min(28, idx + 1)).padStart(2, '0');
-      return {
-        id: `44444444-4444-4444-8444-4444444444${idNum}`,
-        room_name: isTest ? `telecom-support-r${idNum}` : `outbound-r${idNum}`,
-        direction: isTest ? 'test' : 'outbound',
-        phone_masked: isTest ? null : `XXXXXXXX44${idNum}`,
-        phone_hash: isTest ? null : `hash_${idNum}`,
-        purpose: isTest ? null : 'Ticket update',
-        status: 'ended',
-        outcome: idx === 22 ? 'no_answer' : 'completed',
-        started_at: `2026-04-${day}T06:00:00.000Z`,
-        duration_seconds: 95,
-      };
-    });
-
-    const targetCallId = seededCalls[21].id; // outbound-r22, 2026-04-22
-    const seededTurns = [
-      {
-        id: '55555555-5555-4555-8555-555555555502',
-        call_id: targetCallId,
-        turn_index: 1,
-        speaker: 'agent',
-        text: 'Your ticket is currently open.',
-        sources: [
-          { source_file: 'india-telecom-knowledge-base-and-plans.pdf', page: 2, evidence_level: 'operator_published' },
-        ],
-        latency_ms: 820,
-        created_at: '2026-04-22T06:00:05.000Z',
-      },
-      {
-        id: '55555555-5555-4555-8555-555555555501',
-        call_id: targetCallId,
-        turn_index: 0,
-        speaker: 'customer',
-        text: 'What is my ticket status?',
-        sources: [],
-        latency_ms: null,
-        created_at: '2026-04-22T06:00:02.000Z',
-      },
-    ];
-
-    const logSpy = createLoggerSpy();
+  it('enforces default 10 calls/hour per-IP rate limit across different phone numbers', async () => {
+    const db = createMockSupabase();
     const app = createApp({
       config: baseConfig,
-      supabaseClient: createMockSupabase({ initialRows: seededCalls, initialTurns: seededTurns }),
+      supabaseClient: db,
       vectorStore: mockVectorStore,
-      sipService: { dispatchOutboundCall: vi.fn() },
+      sipService: { dispatchOutboundCall: vi.fn().mockResolvedValue({ configured: true }), isConfigured: () => true },
       nowFn: validNow,
-      log: logSpy,
+      log: createLoggerSpy(),
     });
 
-    // Page 1 returns 20 items newest first without phone_hash
-    const page1 = await request(app).get('/api/calls?page=1').set('x-admin-key', ADMIN_KEY);
-    expect(page1.status).toBe(200);
-    expect(page1.body.calls).toHaveLength(20);
-    expect(page1.body.total).toBe(23);
-    expect(page1.body.totalPages).toBe(2);
-    expect(page1.body.calls[0].room_name).toBe('telecom-support-r23');
-    expect(page1.body.calls[1]).not.toHaveProperty('phone_hash');
+    for (let i = 0; i < 10; i++) {
+      const ok = await request(app)
+        .post('/api/calls')
+        .set('x-admin-key', ADMIN_KEY)
+        .send({
+          phone: `+9198765400${String(i).padStart(2, '0')}`,
+          purpose: 'Plan information',
+          consent: true,
+        });
+      expect(ok.status).toBe(201);
+    }
 
-    // Page 2 returns remaining 3 items
-    const page2 = await request(app).get('/api/calls?page=2').set('x-admin-key', ADMIN_KEY);
-    expect(page2.status).toBe(200);
-    expect(page2.body.calls).toHaveLength(3);
-
-    // Filter by direction + outcome + search
-    const filtered = await request(app)
-      .get('/api/calls?direction=outbound&outcome=completed&search=4422')
-      .set('x-admin-key', ADMIN_KEY);
-    expect(filtered.status).toBe(200);
-    expect(filtered.body.calls).toHaveLength(1);
-    expect(filtered.body.calls[0].id).toBe(targetCallId);
-
-    // Turns endpoint returns turns sorted ascending by turn_index
-    const turnsRes = await request(app)
-      .get(`/api/calls/${targetCallId}/turns`)
-      .set('x-admin-key', ADMIN_KEY);
-    expect(turnsRes.status).toBe(200);
-    expect(turnsRes.body.call.id).toBe(targetCallId);
-    expect(turnsRes.body.turns.map((t) => t.turn_index)).toEqual([0, 1]);
-    expect(turnsRes.body.turns[1].latency_ms).toBe(820);
-
-    // Export ?format=txt returns plain-text transcript with masked number & Content-Disposition
-    const exportRes = await request(app)
-      .get(`/api/calls/${targetCallId}/export?format=txt&reveal=true`)
-      .set('x-admin-key', ADMIN_KEY);
-    expect(exportRes.status).toBe(200);
-    expect(exportRes.headers['content-type']).toMatch(/text\/plain/);
-    expect(exportRes.headers['content-disposition']).toMatch(/transcript-outbound-r22\.txt/);
-    expect(exportRes.text).toContain('Room: outbound-r22');
-    expect(exportRes.text).toContain('Number: XXXXXXXX4422');
-    expect(exportRes.text).toContain('Customer: What is my ticket status?');
-    expect(exportRes.text).toContain('Agent [820 ms]: Your ticket is currently open.');
-    expect(exportRes.text).toContain('india-telecom-knowledge-base-and-plans.pdf p.2');
-    expect(logSpy.entries.some((e) => e.level === 'warn' && /reveal/i.test(e.msg))).toBe(true);
-
-    // Unsupported export format rejects with 400
-    const badFormat = await request(app)
-      .get(`/api/calls/${targetCallId}/export?format=pdf`)
-      .set('x-admin-key', ADMIN_KEY);
-    expect(badFormat.status).toBe(400);
-    expect(badFormat.body.code).toBe('UNSUPPORTED_EXPORT_FORMAT');
+    const eleventh = await request(app)
+      .post('/api/calls')
+      .set('x-admin-key', ADMIN_KEY)
+      .send({
+        phone: '+919876540099',
+        purpose: 'Plan information',
+        consent: true,
+      });
+    expect(eleventh.status).toBe(429);
+    expect(eleventh.body.code).toBe('RATE_LIMITED');
   });
 });
 
@@ -605,12 +593,12 @@ describe('Worker Call Recorder (calls & call_turns persistence)', () => {
     });
 
     const recorder = createCallRecorder({
-      roomName: 'outbound-abc12345',
+      roomName: 'call-abc12345',
       roomMetadata: JSON.stringify({
         direction: 'outbound',
         callId: existingId,
         purpose: 'Ticket update',
-        customerFirstName: 'Aarav',
+        firstName: 'Aarav',
       }),
       supabaseClient: db,
       log: createLoggerSpy(),

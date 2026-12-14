@@ -6,10 +6,9 @@ Real-time browser-to-AI voice customer-support agent built with React, Express, 
 
 - **Frontend (`client/`):** React.js (JavaScript, Vite) with React Router (`react-router-dom`) two-column sidebar dashboard:
   - **Test Agent (`/test`):** LiveKit WebRTC browser call with mic toggle, `"Thinking..."` / `"Speaking..."` indicators, live partial transcripts, and `SourceBadge` pills.
-  - **Outbound Calls (`/outbound`):** Admin-protected SIP outbound calling form with client/server E.164 validation, fixed call purpose selector, consent gate, 2-second status polling, and DND notice.
-  - **Transcripts (`/transcripts`, `/transcripts/:id`):** Searchable, filterable, 20-per-page call history and turn-by-turn detail view with latency labels, `SourceBadge` citations, **Copy transcript**, and **Download .txt**.
-- **API Server (`server/`):** Node.js 20+ Express server (ES modules) providing rate-limited LiveKit token minting (`POST /api/token`), Supabase health checks (`GET /api/health`), ticket lookup (`GET /api/tickets/:id`), and `x-admin-key`-protected outbound SIP & transcript routes (`/api/calls*`).
-- **Voice Worker (`agent/`):** LiveKit Agents worker (`@livekit/agents`) using Silero VAD (`@livekit/agents-plugin-silero`), configurable STT/TTS adapters (`livekit` Inference default), sentence-boundary streaming, VAD barge-in interruption, per-turn latency instrumentation, and real-time Supabase persistence to `calls` & `call_turns`.
+  - **Outbound Calls (`/outbound`):** Admin-protected SIP outbound calling form with client/server E.164 validation, fixed call purpose selector, consent gate, 2-second status polling (`Dialing` → `Ringing` → `Connected` → `Ended`/`Failed`), DND notice, and **Place another call** reset.
+- **API Server (`server/`):** Node.js 20+ Express server (ES modules) providing rate-limited LiveKit token minting (`POST /api/token`), Supabase health checks (`GET /api/health`), ticket lookup (`GET /api/tickets/:id`), and `x-admin-key`-protected outbound SIP routes (`POST /api/calls`, `GET /api/calls/:id`).
+- **Voice Worker (`agent/`):** LiveKit Agents worker (`@livekit/agents`, `agentName: 'telecom-agent'`) using Silero VAD (`@livekit/agents-plugin-silero`), configurable STT/TTS adapters (`livekit` Inference default), sentence-boundary streaming, VAD barge-in interruption, per-turn latency instrumentation, and Supabase persistence to `calls`.
 - **RAG & Policy (`rag/`):** LangChain.js streaming chain backed by Groq (xAI Grok also supported via `LLM_PROVIDER=xai`), prewarmed Supabase pgvector retrieval, small-talk fast path, strict non-fabrication policy rules, and Zod-validated tools (`search_knowledge_base`, `check_network_status`, `create_ticket`).
 - **Ingestion (`ingest/`):** Idempotent PDF pipeline (`pdf-parse`, heading/city-aware 150–350 word chunking, PII redaction, SHA-256 tracking, free local ONNX embeddings via `@huggingface/transformers`).
 
@@ -41,7 +40,7 @@ Real-time browser-to-AI voice customer-support agent built with React, Express, 
    - `ADMIN_API_KEY` — Minimum 32-character secret required in the `x-admin-key` header for `/api/calls*` routes (never exposed in `client/`).
    - `CALL_HOURS_START=09:00`, `CALL_HOURS_END=20:00`, `CALL_TIMEZONE=Asia/Kolkata` — Server-enforced outbound SIP calling window.
    - `DND_PROVIDER=none` — Pluggable DND checker (`none` logs/warns `not_checked`; `static` / future external API blocks listed numbers).
-   - `LIVEKIT_SIP_TRUNK_ID` — Optional LiveKit SIP outbound trunk ID for `/api/calls` SIP participant dispatch.
+   - `LIVEKIT_SIP_OUTBOUND_TRUNK_ID` — Optional LiveKit SIP outbound trunk ID (`sip_not_configured` `202` response when empty).
    - `VITE_API_URL` — Express API base URL used by Vercel/production frontend builds.
 
 3. **Create database schema**
@@ -134,5 +133,13 @@ npm run build
 
 - **Additional KB PDFs:** Add any future plan/billing PDFs to `docs/` and run `npm run ingest`.
 - **Authoritative Network Status Feed:** Replace the `check_network_status` stub in [rag/tools.js](rag/tools.js) with an official operator outage/maintenance API when available.
-- **Live SIP Outbound Trunk & External DND Provider:** Set `LIVEKIT_SIP_TRUNK_ID` in `.env` for live PSTN dialing and wire a production DND registry API in [server/lib/phone.js](server/lib/phone.js).
+- **Live SIP Outbound Trunk & External DND Provider:** Set `LIVEKIT_SIP_OUTBOUND_TRUNK_ID` in `.env` for live PSTN dialing and wire a production DND registry API in [server/lib/phone.js](server/lib/phone.js).
 - **External STT/TTS Adapters:** Wire direct provider plugins in [agent/providers/stt.js](agent/providers/stt.js) and [agent/providers/tts.js](agent/providers/tts.js) if switching away from `STT_PROVIDER=livekit` / `TTS_PROVIDER=livekit`.
+
+## Adding `LIVEKIT_SIP_OUTBOUND_TRUNK_ID` Later
+
+1. Create an outbound SIP trunk in **LiveKit Cloud → Telephony → Outbound Trunks** with your PSTN/SIP provider credentials and caller ID.
+2. Copy the trunk ID (`ST_...`) and set `LIVEKIT_SIP_OUTBOUND_TRUNK_ID=ST_...` in the Express server's `.env` (or hosting environment).
+3. Restart the Express API server (`npm run start`) and confirm the LiveKit voice worker (`agentName: 'telecom-agent'`) is running (`npm run agent`).
+4. Before dialing real Indian customer numbers, configure an external DND provider in [server/lib/phone.js](server/lib/phone.js) (`DND_PROVIDER`) and verify calling hours (`09:00`–`20:00` IST).
+5. Place a test call from **Outbound Calls** (`/outbound`) and confirm status transitions `Dialing` → `Ringing` → `Connected` → `Ended`.

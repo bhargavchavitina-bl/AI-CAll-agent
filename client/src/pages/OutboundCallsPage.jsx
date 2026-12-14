@@ -15,7 +15,7 @@ export const ALLOWED_CALL_PURPOSES = [
 ];
 
 const E164_REGEX = /^\+[1-9]\d{7,14}$/;
-const FINAL_STATUSES = new Set(['ended', 'failed', 'completed', 'no_answer', 'busy', 'rejected']);
+const FINAL_STATUSES = new Set(['ended', 'failed']);
 const CALL_STAGE_ORDER = [
   { key: 'dialing', label: 'Dialing' },
   { key: 'ringing', label: 'Ringing' },
@@ -42,33 +42,70 @@ function getStageIndex(status) {
     case 'ringing':
       return 1;
     case 'connected':
-    case 'active':
-    case 'in_progress':
       return 2;
     case 'ended':
-    case 'completed':
-    case 'no_answer':
-    case 'busy':
-    case 'rejected':
       return 3;
     default:
       return -1;
   }
 }
 
+function normalizeCallPayload(payload) {
+  const src = payload?.call || payload || {};
+  return {
+    id: src.id,
+    roomName: src.roomName || src.room_name || '',
+    phoneMasked: src.phoneMasked || src.phone_masked || '',
+    status: src.status || 'dialing',
+    failureReason: src.failureReason ?? src.failure_reason ?? null,
+    dndStatus: src.dndStatus || src.dnd_status || 'not_checked',
+    dndWarning: src.dndWarning || null,
+    startedAt: src.startedAt || src.started_at || null,
+    answeredAt: src.answeredAt || src.answered_at || null,
+    endedAt: src.endedAt || src.ended_at || null,
+  };
+}
+
+function mapOutboundError(err) {
+  if (err?.isNetworkError) {
+    return 'Cannot reach the server. Check that the backend is running.';
+  }
+  if (err?.status === 401) {
+    return 'Unauthorized. Check the admin key and try again.';
+  }
+  if (err?.code === 'OUTSIDE_CALLING_HOURS') {
+    return 'Calls can only be placed between 9:00 AM and 8:00 PM IST.';
+  }
+  if (err?.code === 'CONSENT_REQUIRED') {
+    return 'Please confirm the customer has agreed to receive this call.';
+  }
+  if (err?.status === 429 || err?.code === 'NUMBER_RATE_LIMITED' || err?.code === 'RATE_LIMITED') {
+    return 'Too many calls to this number. Try again later.';
+  }
+  return err?.message || 'Failed to place outbound call.';
+}
+
 export default function OutboundCallsPage() {
   const [adminKey, setAdminKey] = useState(() => getStoredAdminKey());
   const [authError, setAuthError] = useState('');
 
-  const [phoneNumber, setPhoneNumber] = useState('');
+  const [phone, setPhone] = useState('');
   const [purpose, setPurpose] = useState(ALLOWED_CALL_PURPOSES[0]);
-  const [customerFirstName, setCustomerFirstName] = useState('');
+  const [firstName, setFirstName] = useState('');
   const [consent, setConsent] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
-  const [activeCall, setActiveCall] = useState(null);
+  const [sipNotice, setSipNotice] = useState('');
   const [dndWarning, setDndWarning] = useState('');
+  const [activeCall, setActiveCall] = useState(null);
+
+  const trimmedPhone = phone.trim();
+  const isPhoneValid = E164_REGEX.test(trimmedPhone);
+  const phoneInlineError =
+    phone.length > 0 && !isPhoneValid
+      ? 'Enter a valid E.164 number: + followed by 8 to 15 digits (for example +919876543210).'
+      : '';
 
   const handleSaveAdminKey = (key) => {
     setStoredAdminKey(key);
@@ -83,6 +120,17 @@ export default function OutboundCallsPage() {
     setAuthError('');
   };
 
+  const handleResetForm = () => {
+    setPhone('');
+    setPurpose(ALLOWED_CALL_PURPOSES[0]);
+    setFirstName('');
+    setConsent(false);
+    setFormError('');
+    setSipNotice('');
+    setDndWarning('');
+    setActiveCall(null);
+  };
+
   useEffect(() => {
     if (!adminKey || !activeCall?.id) return undefined;
     if (FINAL_STATUSES.has(activeCall.status)) return undefined;
@@ -91,17 +139,21 @@ export default function OutboundCallsPage() {
     const poll = async () => {
       try {
         const result = await fetchCallStatus(activeCall.id, adminKey);
-        if (!cancelled && result?.call) {
-          setActiveCall(result.call);
+        if (!cancelled) {
+          const normalized = normalizeCallPayload(result);
+          setActiveCall((prev) => ({
+            ...prev,
+            ...normalized,
+          }));
         }
       } catch (err) {
         if (cancelled) return;
         if (err.status === 401) {
           clearStoredAdminKey();
           setAdminKey('');
-          setAuthError('Unauthorized — admin key rejected.');
+          setAuthError('Unauthorized. Check the admin key and try again.');
         } else {
-          setFormError(err.message || 'Unable to refresh call status.');
+          setFormError(mapOutboundError(err));
         }
       }
     };
@@ -116,11 +168,16 @@ export default function OutboundCallsPage() {
   const handleSubmit = async (event) => {
     event.preventDefault();
     setFormError('');
+    setSipNotice('');
     setDndWarning('');
 
-    const normalizedPhone = phoneNumber.trim();
-    if (!E164_REGEX.test(normalizedPhone)) {
-      setFormError('Enter a valid E.164 phone number (for example +919876543210).');
+    if (!consent) {
+      setFormError('Please confirm the customer has agreed to receive this call.');
+      return;
+    }
+
+    if (!isPhoneValid) {
+      setFormError('Enter a valid E.164 phone number (+ followed by 8 to 15 digits).');
       return;
     }
 
@@ -129,43 +186,48 @@ export default function OutboundCallsPage() {
       return;
     }
 
-    if (!consent) {
-      setFormError('Confirm customer consent before placing the call.');
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const created = await createOutboundCall(
+      const response = await createOutboundCall(
         {
-          phoneNumber: normalizedPhone,
+          phone: trimmedPhone,
           purpose,
-          customerFirstName: customerFirstName.trim(),
+          firstName: firstName.trim(),
           consent: true,
         },
         adminKey
       );
 
+      const normalized = normalizeCallPayload(response);
+      const sipNotConfigured =
+        response.httpStatus === 202 ||
+        normalized.failureReason === 'sip_not_configured' ||
+        response.code === 'SIP_NOT_CONFIGURED';
+
       setActiveCall({
-        id: created.id,
-        room_name: created.roomName,
-        phone_masked: created.phoneMasked,
+        ...normalized,
         purpose,
-        customer_first_name: customerFirstName.trim() || null,
-        status: created.status || 'dialing',
-        dnd_status: created.dndStatus || 'not_checked',
-        started_at: created.startedAt || new Date().toISOString(),
-        failure_reason: null,
+        startedAt: normalized.startedAt || new Date().toISOString(),
       });
-      setDndWarning(created.dndWarning || '');
-      setPhoneNumber('');
+
+      if (sipNotConfigured) {
+        setSipNotice(
+          'Calling is not yet connected to a phone line. The call was recorded but not placed.'
+        );
+      }
+      if (normalized.dndWarning) {
+        setDndWarning(normalized.dndWarning);
+      }
+
+      // Remove plaintext phone number from UI immediately after submission
+      setPhone('');
     } catch (err) {
       if (err.status === 401) {
         clearStoredAdminKey();
         setAdminKey('');
-        setAuthError('Unauthorized — admin key rejected.');
+        setAuthError('Unauthorized. Check the admin key and try again.');
       } else {
-        setFormError(err.message || 'Failed to place outbound call.');
+        setFormError(mapOutboundError(err));
       }
     } finally {
       setSubmitting(false);
@@ -176,7 +238,13 @@ export default function OutboundCallsPage() {
     return (
       <div className="page-section">
         <div className="page-section__header">
-          <h1>Outbound Calls</h1>
+          <div>
+            <h1>Outbound Calls</h1>
+            <p className="section-subtitle">
+              Enter a customer's phone number. The agent calls that number and speaks with the
+              customer.
+            </p>
+          </div>
         </div>
         <AdminKeyPrompt onSaveKey={handleSaveAdminKey} errorMessage={authError} />
       </div>
@@ -192,8 +260,8 @@ export default function OutboundCallsPage() {
         <div>
           <h1>Outbound Calls</h1>
           <p className="section-subtitle">
-            Place supervised SIP outbound calls between 09:00 and 20:00 IST with explicit customer
-            consent.
+            Enter a customer's phone number. The agent calls that number and speaks with the
+            customer.
           </p>
         </div>
         <button type="button" className="btn btn--secondary btn--sm" onClick={handleLockSession}>
@@ -204,6 +272,12 @@ export default function OutboundCallsPage() {
       {formError && (
         <div className="error-banner" role="alert">
           {formError}
+        </div>
+      )}
+
+      {sipNotice && (
+        <div className="warning-banner" role="status">
+          {sipNotice}
         </div>
       )}
 
@@ -222,15 +296,35 @@ export default function OutboundCallsPage() {
               <input
                 id="outbound-phone"
                 type="tel"
-                value={phoneNumber}
-                onChange={(e) => setPhoneNumber(e.target.value)}
-                placeholder="+919876543210"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91XXXXXXXXXX"
                 autoComplete="off"
+                aria-invalid={Boolean(phoneInlineError)}
+                aria-describedby={phoneInlineError ? 'phone-inline-error' : undefined}
                 required
               />
-              <span className="field-hint">
-                Stored masked &amp; hashed only; full numbers are never written to the database.
-              </span>
+              {phoneInlineError ? (
+                <span id="phone-inline-error" className="field-error" role="status">
+                  {phoneInlineError}
+                </span>
+              ) : (
+                <span className="field-hint">
+                  Format: + followed by 8 to 15 digits. Full numbers are masked after submission.
+                </span>
+              )}
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="outbound-firstname">Customer first name (optional)</label>
+              <input
+                id="outbound-firstname"
+                type="text"
+                maxLength={40}
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                placeholder="e.g. Aarav"
+              />
             </div>
 
             <div className="form-field">
@@ -248,18 +342,6 @@ export default function OutboundCallsPage() {
               </select>
             </div>
 
-            <div className="form-field">
-              <label htmlFor="outbound-firstname">Customer first name (optional)</label>
-              <input
-                id="outbound-firstname"
-                type="text"
-                maxLength={40}
-                value={customerFirstName}
-                onChange={(e) => setCustomerFirstName(e.target.value)}
-                placeholder="e.g. Aarav"
-              />
-            </div>
-
             <label className="checkbox-field" htmlFor="outbound-consent">
               <input
                 id="outbound-consent"
@@ -273,7 +355,7 @@ export default function OutboundCallsPage() {
             <button
               type="submit"
               className="btn btn--primary"
-              disabled={!consent || submitting}
+              disabled={!isPhoneValid || !consent || submitting}
             >
               {submitting ? 'Placing call...' : 'Place call'}
             </button>
@@ -315,32 +397,42 @@ export default function OutboundCallsPage() {
               )}
             </ol>
 
-            {isFailed && activeCall.failure_reason && (
+            {isFailed && activeCall.failureReason && (
               <p className="call-status-panel__failure" role="alert">
-                <strong>Failure reason:</strong> {activeCall.failure_reason}
+                <strong>Failure reason:</strong> {activeCall.failureReason}
               </p>
             )}
 
             <dl className="call-meta-grid">
               <div>
                 <dt>Number</dt>
-                <dd>{activeCall.phone_masked}</dd>
+                <dd>{activeCall.phoneMasked}</dd>
               </div>
               <div>
                 <dt>Room name</dt>
                 <dd>
-                  <code>{activeCall.room_name}</code>
+                  <code>{activeCall.roomName}</code>
                 </dd>
               </div>
               <div>
                 <dt>Started (IST)</dt>
-                <dd>{formatIstDateTime(activeCall.started_at)}</dd>
+                <dd>{formatIstDateTime(activeCall.startedAt)}</dd>
               </div>
               <div>
                 <dt>Purpose</dt>
                 <dd>{activeCall.purpose}</dd>
               </div>
             </dl>
+
+            <div className="call-status-panel__actions">
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={handleResetForm}
+              >
+                Place another call
+              </button>
+            </div>
           </section>
         )}
       </div>

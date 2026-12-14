@@ -45,13 +45,18 @@ export function createApp({
 
   const resolvedVectorStore = vectorStore || createVectorStore(resolvedSupabase);
 
+  const allowedOrigins = String(config.corsOrigin || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(
     cors({
-      origin: config.corsOrigin,
+      origin: allowedOrigins.length <= 1 ? allowedOrigins[0] || config.corsOrigin : allowedOrigins,
       methods: ['GET', 'POST', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key'],
     })
   );
   app.use(express.json({ limit: '64kb' }));

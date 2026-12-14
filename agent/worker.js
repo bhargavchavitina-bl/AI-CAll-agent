@@ -26,7 +26,7 @@ export default defineAgent({
 
     const callRecorder = createCallRecorder({
       roomName: ctx.room.name,
-      roomMetadata: ctx.room.metadata,
+      roomMetadata: ctx.job?.metadata || ctx.room.metadata,
       config,
       log: logger,
     });
@@ -71,6 +71,7 @@ if (isMain) {
   cli.runApp(
     new ServerOptions({
       agent: fileURLToPath(import.meta.url),
+      agentName: 'telecom-agent',
       wsURL: config.livekit.url,
       apiKey: config.livekit.apiKey,
       apiSecret: config.livekit.apiSecret,

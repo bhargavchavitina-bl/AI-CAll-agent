@@ -11,7 +11,7 @@ const testConfig = {
     url: 'wss://example.livekit.cloud',
     apiKey: 'API_TEST_KEY',
     apiSecret: 'TEST_SECRET_VALUE_AT_LEAST_32_CHARS_LONG',
-    sipTrunkId: '',
+    sipOutboundTrunkId: '',
   },
   supabase: {
     url: 'https://example.supabase.co',

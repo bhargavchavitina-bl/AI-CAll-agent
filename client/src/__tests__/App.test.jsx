@@ -42,13 +42,13 @@ function renderApp(initialPath = '/test') {
 }
 
 describe('Dashboard Navigation & Test Agent', () => {
-  it('renders sidebar navigation, branding, logo, and routes to /transcripts on load', async () => {
+  it('renders two-item sidebar navigation, branding, logo, and redirects /transcripts to /test', async () => {
     renderApp('/transcripts');
     expect(screen.getAllByAltText('AI Calling Agent logo').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('link', { name: 'Test Agent' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Outbound Calls' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Transcripts' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Transcripts');
+    expect(screen.queryByRole('link', { name: 'Transcripts' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Test Agent');
 
     await waitFor(() => {
       expect(screen.getByTestId('backend-health')).toHaveTextContent('Backend online');
@@ -159,7 +159,7 @@ describe('Dashboard Navigation & Test Agent', () => {
 });
 
 describe('Outbound Calls Page', () => {
-  it('requires admin key, validates E.164 & consent, places call, and polls until ended', async () => {
+  it('validates phone on input, requires consent, submits {phone,purpose,firstName,consent}, polls until ended, and resets', async () => {
     const fetchMock = vi.fn(async (url, options = {}) => {
       if (String(url).endsWith('/api/health')) {
         return {
@@ -170,12 +170,18 @@ describe('Outbound Calls Page', () => {
       }
       if (String(url).endsWith('/api/calls') && options.method === 'POST') {
         expect(options.headers['x-admin-key']).toBe('test-admin-secret-value-at-least-32');
+        expect(JSON.parse(options.body)).toEqual({
+          phone: '+919876543210',
+          purpose: 'Network support follow-up',
+          firstName: 'Aarav',
+          consent: true,
+        });
         return {
           ok: true,
           status: 201,
           json: async () => ({
             id: '22222222-2222-4222-8222-222222222201',
-            roomName: 'outbound-12345678',
+            roomName: 'call-12345678',
             status: 'ringing',
             phoneMasked: 'XXXXXXXX3210',
             dndStatus: 'not_checked',
@@ -189,14 +195,14 @@ describe('Outbound Calls Page', () => {
           ok: true,
           status: 200,
           json: async () => ({
-            call: {
-              id: '22222222-2222-4222-8222-222222222201',
-              room_name: 'outbound-12345678',
-              phone_masked: 'XXXXXXXX3210',
-              purpose: 'Network support follow-up',
-              status: 'ended',
-              started_at: '2026-04-15T06:00:00.000Z',
-            },
+            id: '22222222-2222-4222-8222-222222222201',
+            roomName: 'call-12345678',
+            phoneMasked: 'XXXXXXXX3210',
+            status: 'ended',
+            failureReason: null,
+            startedAt: '2026-04-15T06:00:00.000Z',
+            answeredAt: '2026-04-15T06:00:04.000Z',
+            endedAt: '2026-04-15T06:01:00.000Z',
           }),
         };
       }
@@ -206,7 +212,6 @@ describe('Outbound Calls Page', () => {
 
     renderApp('/outbound');
 
-    // Admin prompt shows first when sessionStorage has no key
     fireEvent.change(screen.getByLabelText(/admin api key/i), {
       target: { value: 'test-admin-secret-value-at-least-32' },
     });
@@ -215,27 +220,30 @@ describe('Outbound Calls Page', () => {
     const placeButton = screen.getByRole('button', { name: /place call/i });
     expect(placeButton).toBeDisabled();
 
-    // Check invalid phone rejection
-    fireEvent.change(screen.getByLabelText(/phone number/i), { target: { value: '9876543210' } });
+    // Invalid phone shows inline error on input and keeps Place call disabled even when consent is checked
+    const phoneInput = screen.getByLabelText(/phone number/i);
+    fireEvent.change(phoneInput, { target: { value: '9876543210' } });
+    expect(screen.getByText(/valid E\.164 number/i)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/agreed to receive this call/i));
-    expect(placeButton).toBeEnabled();
-    fireEvent.click(placeButton);
-    expect(screen.getByRole('alert')).toHaveTextContent(/E\.164/i);
+    expect(placeButton).toBeDisabled();
 
-    // Valid E.164 phone + poll until final status
+    // Valid E.164 phone + optional first name enables Place call
     vi.useFakeTimers();
-    fireEvent.change(screen.getByLabelText(/phone number/i), {
-      target: { value: '+919876543210' },
+    fireEvent.change(phoneInput, { target: { value: '+919876543210' } });
+    fireEvent.change(screen.getByLabelText(/customer first name/i), {
+      target: { value: 'Aarav' },
     });
+    expect(placeButton).toBeEnabled();
     fireEvent.click(placeButton);
 
     await vi.waitFor(() => {
       expect(screen.getByText('XXXXXXXX3210')).toBeInTheDocument();
     });
-    expect(screen.getByText(/outbound-12345678/)).toBeInTheDocument();
+    expect(phoneInput).toHaveValue('');
+    expect(screen.getByText(/call-12345678/)).toBeInTheDocument();
     expect(screen.getByText(/DND Notice:/i)).toBeInTheDocument();
 
-    // Advance 2s polling interval -> status updates to ended
+    // Poll every 2s -> updates to ended and stops polling
     await vi.advanceTimersByTimeAsync(2100);
     await vi.waitFor(() => {
       expect(screen.getByText('ended')).toBeInTheDocument();
@@ -249,7 +257,70 @@ describe('Outbound Calls Page', () => {
       String(c[0]).includes('/api/calls/22222222')
     ).length;
     expect(pollCallsAfter).toBe(pollCallsBefore);
+
+    // Place another call resets form and status panel
+    fireEvent.click(screen.getByRole('button', { name: /place another call/i }));
+    expect(screen.queryByText(/call-12345678/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/agreed to receive this call/i)).not.toBeChecked();
     vi.useRealTimers();
+  });
+
+  it('shows exact message on 202 sip_not_configured and preserves phone number on server/network errors', async () => {
+    window.sessionStorage.setItem('ai_calling_agent_admin_key', 'test-admin-secret-value-at-least-32');
+
+    // First: 403 outside calling hours keeps phone number in input
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', supabase: { ok: true } }) };
+      }
+      return {
+        ok: false,
+        status: 403,
+        json: async () => ({ code: 'OUTSIDE_CALLING_HOURS', error: 'Outside hours' }),
+      };
+    });
+
+    renderApp('/outbound');
+    const phoneInput = screen.getByLabelText(/phone number/i);
+    fireEvent.change(phoneInput, { target: { value: '+919876543210' } });
+    fireEvent.click(screen.getByLabelText(/agreed to receive this call/i));
+    fireEvent.click(screen.getByRole('button', { name: /place call/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Calls can only be placed between 9:00 AM and 8:00 PM IST.'
+      );
+    });
+    expect(phoneInput).toHaveValue('+919876543210');
+
+    // Second: 202 SIP not configured displays exact notice + failed status panel
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', supabase: { ok: true } }) };
+      }
+      return {
+        ok: true,
+        status: 202,
+        json: async () => ({
+          id: '22222222-2222-4222-8222-222222222209',
+          roomName: 'call-99999999',
+          status: 'failed',
+          failureReason: 'sip_not_configured',
+          phoneMasked: 'XXXXXXXX3210',
+          startedAt: '2026-04-15T06:00:00.000Z',
+        }),
+      };
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /place call/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Calling is not yet connected to a phone line. The call was recorded but not placed.'
+        )
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/sip_not_configured/)).toBeInTheDocument();
   });
 
   it('shows Unauthorized and clears stored key when server rejects x-admin-key with 401', async () => {
@@ -265,7 +336,7 @@ describe('Outbound Calls Page', () => {
       return {
         ok: false,
         status: 401,
-        json: async () => ({ error: 'Unauthorized: invalid admin key' }),
+        json: async () => ({ error: 'Unauthorized. Check the admin key and try again.' }),
       };
     });
 
@@ -277,165 +348,10 @@ describe('Outbound Calls Page', () => {
     fireEvent.click(screen.getByRole('button', { name: /place call/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/Unauthorized/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Unauthorized. Check the admin key and try again.'
+      );
     });
     expect(window.sessionStorage.getItem('ai_calling_agent_admin_key')).toBeNull();
-  });
-});
-
-describe('Transcripts Pages', () => {
-  it('renders paginated transcripts list, filters by direction/search, opens detail view, and copies transcript', async () => {
-    window.sessionStorage.setItem('ai_calling_agent_admin_key', 'test-admin-secret-value-at-least-32');
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
-
-    const callId = '44444444-4444-4444-8444-444444444401';
-    global.fetch = vi.fn(async (url, options = {}) => {
-      const urlStr = String(url);
-      if (urlStr.endsWith('/api/health')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ status: 'ok', supabase: { ok: true } }),
-        };
-      }
-      if (urlStr.includes(`/api/calls/${callId}/export`)) {
-        expect(options.headers['x-admin-key']).toBe('test-admin-secret-value-at-least-32');
-        return {
-          ok: true,
-          status: 200,
-          headers: {
-            get: () => 'attachment; filename="transcript-outbound-abc123.txt"',
-          },
-          text: async () => 'Call ID: 44444444\nNumber: XXXXXX3210\n',
-        };
-      }
-      if (urlStr.includes(`/api/calls/${callId}/turns`)) {
-        expect(options.headers['x-admin-key']).toBe('test-admin-secret-value-at-least-32');
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            call: {
-              id: callId,
-              room_name: 'outbound-abc123',
-              direction: 'outbound',
-              phone_masked: 'XXXXXX3210',
-              purpose: 'Ticket update',
-              customer_first_name: 'Aarav',
-              status: 'ended',
-              outcome: 'completed',
-              started_at: '2026-04-22T06:00:00.000Z',
-              duration_seconds: 95,
-            },
-            turns: [
-              {
-                id: 't1',
-                turn_index: 0,
-                speaker: 'customer',
-                text: 'What is my ticket update?',
-                sources: [],
-                latency_ms: null,
-                created_at: '2026-04-22T06:00:02.000Z',
-              },
-              {
-                id: 't2',
-                turn_index: 1,
-                speaker: 'agent',
-                text: 'Your support ticket is under review.',
-                sources: [
-                  {
-                    source_file: 'india-telecom-knowledge-base-and-plans.pdf',
-                    page: 3,
-                    evidence_level: 'operator_published',
-                  },
-                ],
-                latency_ms: 820,
-                created_at: '2026-04-22T06:00:05.000Z',
-              },
-            ],
-          }),
-        };
-      }
-      if (urlStr.includes('/api/calls')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            calls: [
-              {
-                id: callId,
-                room_name: 'outbound-abc123',
-                direction: 'outbound',
-                phone_masked: 'XXXXXX3210',
-                status: 'ended',
-                outcome: 'completed',
-                started_at: '2026-04-22T06:00:00.000Z',
-                duration_seconds: 95,
-              },
-              {
-                id: '44444444-4444-4444-8444-444444444402',
-                room_name: 'telecom-support-999',
-                direction: 'test',
-                phone_masked: null,
-                status: 'ended',
-                outcome: 'completed',
-                started_at: '2026-04-21T06:00:00.000Z',
-                duration_seconds: 40,
-              },
-            ],
-            page: 1,
-            pageSize: 20,
-            total: 2,
-            totalPages: 1,
-          }),
-        };
-      }
-      throw new Error(`Unexpected fetch: ${urlStr}`);
-    });
-
-    renderApp('/transcripts');
-
-    expect(
-      screen.getByText(/Transcripts may contain customer information\. Access is limited/i)
-    ).toBeInTheDocument();
-
-    await waitFor(() => {
-      expect(screen.getByText('outbound-abc123')).toBeInTheDocument();
-    });
-    expect(screen.getByText('XXXXXX3210')).toBeInTheDocument();
-    expect(screen.getByText('Browser')).toBeInTheDocument();
-    expect(screen.getByText('1m 35s')).toBeInTheDocument();
-
-    // Open detail view
-    fireEvent.click(screen.getByText('outbound-abc123'));
-
-    await waitFor(() => {
-      expect(screen.getByText('Your support ticket is under review.')).toBeInTheDocument();
-    });
-    expect(screen.getByText('820 ms')).toBeInTheDocument();
-    expect(screen.getByText(/india-telecom-knowledge-base-and-plans\.pdf · p\.3/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /copy transcript/i }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledTimes(1);
-    });
-    expect(writeText.mock.calls[0][0]).toContain('XXXXXX3210');
-    expect(writeText.mock.calls[0][0]).toContain('Agent [820 ms]: Your support ticket is under review.');
-
-    // Verify Download .txt fetches authenticated export endpoint and triggers Blob download
-    const createObjectUrlMock = vi.fn(() => 'blob:mock-transcript-url');
-    const revokeObjectUrlMock = vi.fn();
-    URL.createObjectURL = createObjectUrlMock;
-    URL.revokeObjectURL = revokeObjectUrlMock;
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
-    fireEvent.click(screen.getByRole('button', { name: /download \.txt/i }));
-    await waitFor(() => {
-      expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
-    });
-    expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:mock-transcript-url');
-    clickSpy.mockRestore();
   });
 });
