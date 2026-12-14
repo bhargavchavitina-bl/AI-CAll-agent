@@ -64,6 +64,11 @@ export function clearStoredAdminKey() {
 }
 
 function extractHostForDisplay(baseUrl) {
+  if (!baseUrl) {
+    return typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this site';
+  }
   try {
     return new URL(baseUrl).hostname;
   } catch {
@@ -73,18 +78,26 @@ function extractHostForDisplay(baseUrl) {
 
 /**
  * Unified fetch wrapper for all backend API calls.
- * Prefixing API_BASE_URL (never relative paths in production) and throwing typed ApiError instances.
+ * Uses API_BASE_URL when set (or localhost fallback in dev), and same-origin /api/* on Vercel Option 2.
  */
 export async function apiFetch(
   path,
-  { method = 'GET', admin = false, adminKey, body, headers = {}, baseUrl = API_BASE_URL } = {}
+  {
+    method = 'GET',
+    admin = false,
+    adminKey,
+    body,
+    headers = {},
+    baseUrl = API_BASE_URL,
+    requireBaseUrl = false,
+  } = {}
 ) {
   const normalizedBase = String(baseUrl || '')
     .trim()
     .replace(/\/+$/, '')
     .replace(/\/api$/i, '');
 
-  if (!normalizedBase) {
+  if (requireBaseUrl && !normalizedBase) {
     throw new ApiError({
       kind: 'config',
       message:
@@ -93,7 +106,7 @@ export async function apiFetch(
   }
 
   const cleanPath = `/${String(path || '').replace(/^\/+/, '')}`;
-  const url = `${normalizedBase}${cleanPath}`;
+  const url = normalizedBase ? `${normalizedBase}${cleanPath}` : cleanPath;
   const key = admin ? (adminKey || getStoredAdminKey() || '').trim() : '';
 
   let response;

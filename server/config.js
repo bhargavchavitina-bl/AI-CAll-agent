@@ -90,7 +90,12 @@ const envSchema = z.object({
  * Throws a descriptive Error if any required variable is missing or malformed.
  */
 export function loadConfig(env = process.env) {
-  const parsed = envSchema.safeParse(env);
+  const effectiveEnv =
+    env.VERCEL === '1' && !String(env.CORS_ORIGIN || '').trim() && env.VERCEL_URL
+      ? { ...env, CORS_ORIGIN: `https://${env.VERCEL_URL}` }
+      : env;
+
+  const parsed = envSchema.safeParse(effectiveEnv);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.') || 'env'}: ${issue.message}`)
@@ -101,7 +106,7 @@ export function loadConfig(env = process.env) {
   const data = parsed.data;
   const missingProviderKeys = [];
 
-  if (data.NODE_ENV === 'production' && !String(env.CORS_ORIGIN || '').trim()) {
+  if (data.NODE_ENV === 'production' && !String(effectiveEnv.CORS_ORIGIN || '').trim()) {
     missingProviderKeys.push('  - CORS_ORIGIN: required when NODE_ENV=production');
   }
   if (data.VITE_API_URL) {

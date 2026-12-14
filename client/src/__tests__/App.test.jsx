@@ -360,17 +360,26 @@ describe('Outbound Calls Page', () => {
 });
 
 describe('API client & health status indicator', () => {
-  it('uses localhost in dev only and requires VITE_API_URL in production without calling fetch', async () => {
+  it('supports localhost dev fallback, same-origin /api/* on Vercel when VITE_API_URL is omitted, and strict requireBaseUrl config error', async () => {
     expect(resolveApiBaseUrl({ viteApiUrl: '', isDev: true })).toBe('http://localhost:3001');
     expect(resolveApiBaseUrl({ viteApiUrl: '', isDev: false })).toBe('');
     expect(resolveApiBaseUrl({ viteApiUrl: 'https://api.example.com/api/', isDev: false })).toBe(
       'https://api.example.com'
     );
 
-    const fetchSpy = vi.fn();
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ token: 'ok' }),
+    });
     global.fetch = fetchSpy;
 
-    await expect(apiFetch('/api/token', { baseUrl: '' })).rejects.toMatchObject({
+    // Option 2 same-origin mode: when baseUrl is empty, calls relative /api/token
+    await apiFetch('/api/token', { baseUrl: '' });
+    expect(fetchSpy).toHaveBeenCalledWith('/api/token', expect.any(Object));
+
+    fetchSpy.mockClear();
+    await expect(apiFetch('/api/token', { baseUrl: '', requireBaseUrl: true })).rejects.toMatchObject({
       name: 'ApiError',
       kind: 'config',
       message:

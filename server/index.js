@@ -59,10 +59,14 @@ export function createApp({
   app.use(
     cors((req, callback) => {
       const rawOrigin = req.get('Origin');
+      const requestHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+
       if (!rawOrigin) {
         const isPublicHealthCheck =
           req.method === 'GET' && (req.path === '/api/health' || req.path === '/');
-        if (isPublicHealthCheck) {
+        const isBrowserSameOriginGet =
+          req.method === 'GET' && req.get('sec-fetch-site') === 'same-origin';
+        if (isPublicHealthCheck || isBrowserSameOriginGet) {
           return callback(null, { origin: false });
         }
         const err = new Error('Origin header is required for this endpoint');
@@ -72,7 +76,14 @@ export function createApp({
       }
 
       const normalizedOrigin = rawOrigin.trim().replace(/\/+$/, '');
-      if (allowedOrigins.includes(normalizedOrigin)) {
+      let isSameOrigin = false;
+      try {
+        isSameOrigin = Boolean(requestHost) && new URL(normalizedOrigin).host.toLowerCase() === requestHost;
+      } catch {
+        isSameOrigin = false;
+      }
+
+      if (isSameOrigin || allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, {
           origin: true,
           methods: ['GET', 'POST', 'OPTIONS'],

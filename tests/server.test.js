@@ -162,4 +162,27 @@ describe('Express API routes', () => {
       .set('Origin', 'http://localhost:5173');
     expect(missing.status).toBe(404);
   });
+
+  it('allows same-origin Vercel requests based on x-forwarded-host and sec-fetch-site', async () => {
+    const app = createApp({
+      config: testConfig,
+      supabaseClient: mockSupabase,
+      vectorStore: mockVectorStore,
+      log: noopLogger,
+    });
+
+    const previewHost = 'ai-calling-agent-git-main.vercel.app';
+    const sameOriginPost = await request(app)
+      .post('/api/token')
+      .set('x-forwarded-host', previewHost)
+      .set('Origin', `https://${previewHost}`)
+      .send({ identity: 'caller_1', roomName: 'room_1' });
+    expect(sameOriginPost.status).toBe(200);
+    expect(sameOriginPost.headers['access-control-allow-origin']).toBe(`https://${previewHost}`);
+
+    const sameOriginGet = await request(app)
+      .get('/api/tickets/11111111-1111-4111-8111-111111111111')
+      .set('sec-fetch-site', 'same-origin');
+    expect(sameOriginGet.status).toBe(200);
+  });
 });
