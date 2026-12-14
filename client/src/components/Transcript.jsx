@@ -27,11 +27,16 @@ export default function Transcript({ entries = [] }) {
           {entries.map((entry) => (
             <li
               key={entry.id}
-              className={`transcript-item transcript-item--${entry.role}`}
+              className={`transcript-item transcript-item--${entry.role}${
+                entry.isFinal === false ? ' transcript-item--partial' : ''
+              }`}
             >
               <div className="transcript-item__meta">
                 <span className="transcript-item__speaker">
                   {entry.role === 'user' ? 'You' : 'Support Agent'}
+                  {entry.isFinal === false && (
+                    <span className="transcript-item__live"> (live...)</span>
+                  )}
                 </span>
                 {entry.timestamp && (
                   <time className="transcript-item__time">

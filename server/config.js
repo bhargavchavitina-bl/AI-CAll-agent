@@ -3,17 +3,28 @@ import { z } from 'zod';
 
 const optionalString = z.string().trim().optional().default('');
 
+const booleanString = z
+  .enum(['true', 'false', '1', '0'])
+  .default('false')
+  .transform((val) => val === 'true' || val === '1');
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
+  VITE_API_URL: optionalString,
+
   LIVEKIT_URL: z.string().url('LIVEKIT_URL must be a valid WebSocket/HTTP URL'),
   LIVEKIT_API_KEY: z.string().min(1, 'LIVEKIT_API_KEY is required'),
   LIVEKIT_API_SECRET: z.string().min(1, 'LIVEKIT_API_SECRET is required'),
 
+  TURN_END_SILENCE_MS: z.coerce.number().int().min(100).max(5000).default(500),
+  LATENCY_DEBUG: booleanString,
+
   LLM_PROVIDER: z.enum(['groq', 'xai']).default('groq'),
+  LLM_MODEL: optionalString,
   GROQ_API_KEY: optionalString,
   GROQ_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
   LLM_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
@@ -36,7 +47,7 @@ const envSchema = z.object({
   SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL'),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required'),
 
-  RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
+  RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(3),
   CHUNK_MIN_WORDS: z.coerce.number().int().min(50).max(500).default(150),
   CHUNK_MAX_WORDS: z.coerce.number().int().min(100).max(1000).default(350),
 });
@@ -57,6 +68,12 @@ export function loadConfig(env = process.env) {
   const data = parsed.data;
   const missingProviderKeys = [];
 
+  if (data.VITE_API_URL) {
+    const urlCheck = z.string().url().safeParse(data.VITE_API_URL);
+    if (!urlCheck.success) {
+      missingProviderKeys.push('  - VITE_API_URL: must be a valid URL when set');
+    }
+  }
   if (data.LLM_PROVIDER === 'groq' && !data.GROQ_API_KEY) {
     missingProviderKeys.push('  - GROQ_API_KEY: required when LLM_PROVIDER=groq');
   }
@@ -83,21 +100,28 @@ export function loadConfig(env = process.env) {
   }
 
   const isXai = data.LLM_PROVIDER === 'xai';
+  const defaultModel = isXai ? data.XAI_MODEL : data.GROQ_MODEL;
 
   return Object.freeze({
     nodeEnv: data.NODE_ENV,
     port: data.PORT,
     corsOrigin: data.CORS_ORIGIN,
     logLevel: data.LOG_LEVEL,
+    viteApiUrl: data.VITE_API_URL,
     livekit: Object.freeze({
       url: data.LIVEKIT_URL,
       apiKey: data.LIVEKIT_API_KEY,
       apiSecret: data.LIVEKIT_API_SECRET,
     }),
+    latency: Object.freeze({
+      turnEndSilenceMs: data.TURN_END_SILENCE_MS,
+      debug: data.LATENCY_DEBUG,
+    }),
     llm: Object.freeze({
       provider: data.LLM_PROVIDER,
       apiKey: isXai ? data.XAI_API_KEY : data.GROQ_API_KEY,
-      model: isXai ? data.XAI_MODEL : data.GROQ_MODEL,
+      model: data.LLM_MODEL || defaultModel,
+      toolModel: defaultModel,
       baseUrl: isXai ? 'https://api.x.ai/v1' : data.LLM_BASE_URL,
     }),
     stt: Object.freeze({

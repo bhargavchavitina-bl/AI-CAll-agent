@@ -7,7 +7,7 @@ import pino from 'pino';
 export function createLogger(level = process.env.LOG_LEVEL || 'info') {
   return pino({
     level,
-    base: { service: 'indian-telecom-voice-agent' },
+    base: { service: 'ai-calling-agent' },
     timestamp: pino.stdTimeFunctions.isoTime,
   });
 }

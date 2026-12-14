@@ -1,16 +1,8 @@
 import { tool } from '@langchain/core/tools';
-import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { redactPII } from '../ingest/redact.js';
-import { getConfig } from '../server/config.js';
 import { retrieveKnowledge } from './retriever.js';
-
-function getDefaultSupabase() {
-  const { supabase } = getConfig();
-  return createClient(supabase.url, supabase.serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
+import { getSupabaseClient } from './vectorStore.js';
 
 function sanitizeFields(obj) {
   const out = {};
@@ -60,7 +52,7 @@ export function createTelecomTools({
   retriever = retrieveKnowledge,
   onSources,
 } = {}) {
-  const getDb = () => supabaseClient || getDefaultSupabase();
+  const getDb = () => supabaseClient || getSupabaseClient();
 
   const createTicketTool = tool(
     async (input) => {

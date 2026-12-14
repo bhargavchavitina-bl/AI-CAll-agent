@@ -2,6 +2,7 @@ import { initializeLogger, voice } from '@livekit/agents';
 import { logger } from '../server/lib/logger.js';
 import { SYSTEM_PROMPT } from '../rag/policy.js';
 import { createBargeInController } from './bargeIn.js';
+import { createTurnLatencyTracker } from './latency.js';
 import { createSentenceStream } from './sentenceStream.js';
 import { createLLMProvider } from './providers/llm.js';
 import { createSTTProvider } from './providers/stt.js';
@@ -17,27 +18,32 @@ export function createStreamingTurnPipeline({
   synthesizeSentence,
   playAudio,
   bargeIn = createBargeInController({ log: logger }),
+  latencyDebug = false,
   log = logger,
 } = {}) {
   async function handleUtterance({
+    turnId,
     transcript,
     history = [],
     vadEndAt = performance.now(),
     sttFinalAt = performance.now(),
   }) {
     const abortController = new AbortController();
-    const vadEndToSttMs = Math.max(0, Math.round(sttFinalAt - vadEndAt));
-    const turnStart = performance.now();
-
-    let firstLlmTokenAt = null;
-    let firstTtsByteAt = null;
+    const tracker = createTurnLatencyTracker({
+      turnId,
+      vadEndAt,
+      latencyDebug,
+      log,
+    });
+    tracker.markVadEnd(vadEndAt);
+    tracker.markSttFinal({ at: sttFinalAt });
 
     const ttsQueue = createOrderedTTSQueue({
       synthesizeSentence,
       playAudio,
       signal: abortController.signal,
       onFirstAudioByte: (ts) => {
-        firstTtsByteAt = ts;
+        tracker.markTtsFirstAudio({ at: ts });
       },
     });
 
@@ -63,10 +69,14 @@ export function createStreamingTurnPipeline({
         userMessage: transcript,
         history,
         signal,
+        onRagDone: ({ durationMs, chunkCount }) => {
+          tracker.markRagDone({ durationMs, chunkCount });
+        },
+        onFirstToken: () => {
+          tracker.markLlmFirstToken();
+        },
         onToken: (token) => {
-          if (firstLlmTokenAt === null) {
-            firstLlmTokenAt = performance.now();
-          }
+          tracker.markLlmFirstToken();
           sentenceStream.push(token);
         },
       });
@@ -74,28 +84,12 @@ export function createStreamingTurnPipeline({
       sentenceStream.flush();
       await ttsQueue.finish();
 
-      const llmFirstTokenMs =
-        firstLlmTokenAt !== null ? Math.round(firstLlmTokenAt - turnStart) : result.firstTokenMs;
-      const firstTtsByteMs =
-        firstTtsByteAt !== null ? Math.round(firstTtsByteAt - turnStart) : null;
-
-      log.info(
-        {
-          vadEndToSttMs,
-          llmFirstTokenMs,
-          firstTtsByteMs,
-          sourcesCount: result.sources?.length || 0,
-        },
-        'Voice turn latency metrics'
-      );
+      const summary = tracker.emitSummary();
 
       return {
         ...result,
-        metrics: {
-          vadEndToSttMs,
-          llmFirstTokenMs,
-          firstTtsByteMs,
-        },
+        turnId: summary.turnId,
+        metrics: summary,
       };
     } finally {
       sentenceStream.destroy();
@@ -126,13 +120,23 @@ export function createVoiceSessionPipeline({
 
   const stt = createSTTProvider(config);
   const tts = createTTSProvider(config);
+  const latencyDebug = Boolean(config?.latency?.debug);
+  const turnEndSilenceMs = config?.latency?.turnEndSilenceMs ?? 500;
   let latestSources = [];
+  let activeTracker = null;
 
-  const publishEvent = async (payload) => {
+  function ensureTracker() {
+    if (!activeTracker) {
+      activeTracker = createTurnLatencyTracker({ latencyDebug, log });
+    }
+    return activeTracker;
+  }
+
+  const publishEvent = async (payload, reliable = true) => {
     if (!room?.localParticipant) return;
     try {
       const encoded = new TextEncoder().encode(JSON.stringify(payload));
-      await room.localParticipant.publishData(encoded, { reliable: true });
+      await room.localParticipant.publishData(encoded, { reliable });
     } catch (err) {
       log.warn({ err }, 'Failed to publish transcript/source event to room');
     }
@@ -143,7 +147,17 @@ export function createVoiceSessionPipeline({
     onSources: (sources) => {
       latestSources = sources;
     },
+    onRagDone: ({ durationMs, chunkCount }) => {
+      ensureTracker().markRagDone({ durationMs, chunkCount });
+    },
+    onFirstToken: () => {
+      ensureTracker().markLlmFirstToken();
+    },
   });
+
+  // Prewarm LLM TLS and TTS WebSocket connections at session initialization
+  llmAdapter.livekitLLM.prewarm?.();
+  tts.instance.prewarm?.();
 
   const agent = new voice.Agent({
     instructions: SYSTEM_PROMPT,
@@ -159,8 +173,8 @@ export function createVoiceSessionPipeline({
       turnDetection: 'vad',
       endpointing: {
         mode: 'fixed',
-        minDelay: 350,
-        maxDelay: 1800,
+        minDelay: turnEndSilenceMs,
+        maxDelay: Math.max(1800, turnEndSilenceMs * 3),
       },
       interruption: {
         enabled: true,
@@ -185,25 +199,36 @@ export function createVoiceSessionPipeline({
     },
   });
 
-  const stageMetrics = {
-    vadEndToSttMs: null,
-    llmFirstTokenMs: null,
-    firstTtsByteMs: null,
-  };
+  session.on(voice.AgentSessionEventTypes.UserStateChanged, (ev) => {
+    if (ev.oldState === 'speaking' && ev.newState !== 'speaking') {
+      const vadEndAt = performance.now();
+      activeTracker = createTurnLatencyTracker({ vadEndAt, latencyDebug, log });
+      activeTracker.markVadEnd(vadEndAt);
+    }
+  });
 
   session.on(voice.AgentSessionEventTypes.AgentStateChanged, (ev) => {
     bargeIn.setAgentSpeaking(ev.newState === 'speaking');
   });
 
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (ev) => {
-    if (ev.isFinal && ev.transcript?.trim()) {
-      void publishEvent({
+    const text = ev.transcript?.trim();
+    if (!text) return;
+
+    if (ev.isFinal) {
+      ensureTracker().markSttFinal();
+    }
+
+    void publishEvent(
+      {
         type: 'transcript',
         role: 'user',
-        text: ev.transcript.trim(),
+        text,
+        isFinal: Boolean(ev.isFinal),
         timestamp: ev.createdAt,
-      });
-    }
+      },
+      Boolean(ev.isFinal)
+    );
   });
 
   session.on(voice.AgentSessionEventTypes.ConversationItemAdded, (ev) => {
@@ -224,20 +249,14 @@ export function createVoiceSessionPipeline({
 
   session.on(voice.AgentSessionEventTypes.MetricsCollected, (ev) => {
     const m = ev.metrics;
+    const tracker = ensureTracker();
     if (m.type === 'eou_metrics') {
-      stageMetrics.vadEndToSttMs = Math.round(m.transcriptionDelayMs);
+      tracker.markSttFinal({ durationMs: m.transcriptionDelayMs });
     } else if (m.type === 'llm_metrics') {
-      stageMetrics.llmFirstTokenMs = Math.round(m.ttftMs);
+      tracker.markLlmFirstToken({ durationMs: m.ttftMs });
     } else if (m.type === 'tts_metrics') {
-      stageMetrics.firstTtsByteMs = Math.round(m.ttfbMs);
-      log.info(
-        {
-          vadEndToSttMs: stageMetrics.vadEndToSttMs,
-          llmFirstTokenMs: stageMetrics.llmFirstTokenMs,
-          firstTtsByteMs: stageMetrics.firstTtsByteMs,
-        },
-        'LiveKit voice stage latency'
-      );
+      tracker.markTtsFirstAudio({ durationMs: m.ttfbMs });
+      activeTracker = null;
     }
   });
 

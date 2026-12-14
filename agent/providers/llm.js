@@ -53,11 +53,15 @@ function normalizeTokenForSpeech(token) {
 class TelecomLLMStream extends llm.LLMStream {
   #chain;
   #onSources;
+  #onRagDone;
+  #onFirstToken;
 
-  constructor(llmInstance, { chatCtx, toolCtx, connOptions, chain, onSources }) {
+  constructor(llmInstance, { chatCtx, toolCtx, connOptions, chain, onSources, onRagDone, onFirstToken }) {
     super(llmInstance, { chatCtx, toolCtx, connOptions });
     this.#chain = chain;
     this.#onSources = onSources;
+    this.#onRagDone = onRagDone;
+    this.#onFirstToken = onFirstToken;
   }
 
   async run() {
@@ -70,6 +74,8 @@ class TelecomLLMStream extends llm.LLMStream {
         userMessage,
         history,
         signal: this.abortController.signal,
+        onRagDone: this.#onRagDone,
+        onFirstToken: this.#onFirstToken,
         onToken: (token) => {
           if (this.abortController.signal.aborted) return;
           const clean = normalizeTokenForSpeech(token);
@@ -121,12 +127,16 @@ export class TelecomLangChainLLM extends llm.LLM {
   #cfg;
   #chain;
   #onSources;
+  #onRagDone;
+  #onFirstToken;
 
-  constructor({ config = getConfig(), chain = createTelecomChain(), onSources } = {}) {
+  constructor({ config = getConfig(), chain = createTelecomChain(), onSources, onRagDone, onFirstToken } = {}) {
     super();
     this.#cfg = config.llm;
     this.#chain = chain;
     this.#onSources = onSources;
+    this.#onRagDone = onRagDone;
+    this.#onFirstToken = onFirstToken;
   }
 
   label() {
@@ -141,6 +151,14 @@ export class TelecomLangChainLLM extends llm.LLM {
     return this.#cfg.provider;
   }
 
+  async _prewarmImpl(signal) {
+    await fetch(`${this.#cfg.baseUrl}/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${this.#cfg.apiKey}` },
+      signal,
+    }).catch(() => {});
+  }
+
   chat({ chatCtx, toolCtx, connOptions = DEFAULT_API_CONNECT_OPTIONS }) {
     return new TelecomLLMStream(this, {
       chatCtx,
@@ -148,6 +166,8 @@ export class TelecomLangChainLLM extends llm.LLM {
       connOptions,
       chain: this.#chain,
       onSources: this.#onSources,
+      onRagDone: this.#onRagDone,
+      onFirstToken: this.#onFirstToken,
     });
   }
 }
@@ -155,12 +175,14 @@ export class TelecomLangChainLLM extends llm.LLM {
 /**
  * LLM provider factory reading LLM_PROVIDER/model/baseUrl from config/env.
  */
-export function createLLMProvider({ config = getConfig(), chain, onSources } = {}) {
+export function createLLMProvider({ config = getConfig(), chain, onSources, onRagDone, onFirstToken } = {}) {
   const resolvedChain = chain || createTelecomChain();
   const livekitLLM = new TelecomLangChainLLM({
     config,
     chain: resolvedChain,
     onSources,
+    onRagDone,
+    onFirstToken,
   });
 
   return {

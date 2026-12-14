@@ -35,6 +35,33 @@ body {
   margin-bottom: 20px;
 }
 
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.brand-logo {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+}
+
+.start-logo {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: 12px;
+}
+
+.call-panel__intro {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+}
+
 .app-header__eyebrow {
   display: inline-block;
   font-size: 0.78rem;
@@ -131,6 +158,12 @@ body {
   background: var(--accent);
   box-shadow: 0 0 0 6px rgba(59, 130, 246, 0.25);
   animation: pulse 1.2s infinite ease-in-out;
+}
+
+.status-dot--thinking {
+  background: var(--warning);
+  box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.22);
+  animation: pulse 0.9s infinite ease-in-out;
 }
 
 @keyframes pulse {
@@ -236,6 +269,16 @@ body {
 
 .transcript-item--user {
   border-left: 3px solid var(--success);
+}
+
+.transcript-item--partial {
+  opacity: 0.85;
+  border-style: dashed;
+}
+
+.transcript-item__live {
+  font-weight: 400;
+  color: var(--warning);
 }
 
 .transcript-item--agent {

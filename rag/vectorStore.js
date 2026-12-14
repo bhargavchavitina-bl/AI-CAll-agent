@@ -1,20 +1,90 @@
 import { createClient } from '@supabase/supabase-js';
 import { getConfig } from '../server/config.js';
 
+let defaultSupabaseClient = null;
+
+/**
+ * Returns a warm singleton Supabase client using service-role credentials.
+ */
+export function getSupabaseClient() {
+  if (!defaultSupabaseClient) {
+    const { supabase } = getConfig();
+    defaultSupabaseClient = createClient(supabase.url, supabase.serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return defaultSupabaseClient;
+}
+
+function parseVector(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    return raw
+      .replace(/^\[|\]$/g, '')
+      .split(',')
+      .map(Number);
+  }
+  return [];
+}
+
+function cosineSimilarity(a, b) {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+function matchesMetadataFilter(metadata, filter) {
+  if (!filter) return true;
+  const entries = Object.entries(filter);
+  if (entries.length === 0) return true;
+  return entries.every(([k, v]) => metadata?.[k] === v);
+}
+
 /**
  * Supabase pgvector wrapper (the only DB access layer for knowledge_chunks and ingest_files).
+ * Supports an optional prewarmed read-through memory index for sub-millisecond similarity search
+ * on small/medium knowledge bases while preserving Supabase pgvector as the source of truth.
  */
 export function createVectorStore(supabaseClient) {
-  const client =
-    supabaseClient ||
-    (() => {
-      const { supabase } = getConfig();
-      return createClient(supabase.url, supabase.serviceRoleKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-    })();
+  const client = supabaseClient || getSupabaseClient();
+  let cachedRows = null;
+  let cachedAt = 0;
+  const CACHE_TTL_MS = 5 * 60 * 1000;
+  const MAX_CACHE_ROWS = 1000;
+
+  function invalidateCache() {
+    cachedRows = null;
+    cachedAt = 0;
+  }
 
   return {
+    async warmIndex() {
+      const { data, error } = await client
+        .from('knowledge_chunks')
+        .select('id, content, metadata, source_file, source_hash, page, embedding')
+        .limit(MAX_CACHE_ROWS + 1);
+
+      if (error || !data || data.length > MAX_CACHE_ROWS) {
+        invalidateCache();
+        return { warmed: false, count: 0 };
+      }
+
+      cachedRows = data.map((row) => ({
+        ...row,
+        _vec: parseVector(row.embedding),
+      }));
+      cachedAt = Date.now();
+      return { warmed: true, count: cachedRows.length };
+    },
+
     async listIngestedFiles() {
       const { data, error } = await client
         .from('ingest_files')
@@ -57,6 +127,7 @@ export function createVectorStore(supabaseClient) {
       if (fileErr) {
         throw new Error(`Failed to delete ingest_files entry for ${sourceFile}: ${fileErr.message}`);
       }
+      invalidateCache();
     },
 
     async replaceDocumentChunks({ sourceFile, sourceHash, chunks }) {
@@ -76,10 +147,27 @@ export function createVectorStore(supabaseClient) {
       if (error) {
         throw new Error(`Failed to replace chunks for ${sourceFile}: ${error.message}`);
       }
+      invalidateCache();
       return data;
     },
 
     async similaritySearch({ queryEmbedding, topK = 5, filter = {} }) {
+      if (cachedRows && Date.now() - cachedAt < CACHE_TTL_MS) {
+        return cachedRows
+          .filter((row) => matchesMetadataFilter(row.metadata, filter))
+          .map((row) => ({
+            id: row.id,
+            content: row.content,
+            metadata: row.metadata,
+            source_file: row.source_file,
+            source_hash: row.source_hash,
+            page: row.page,
+            similarity: cosineSimilarity(queryEmbedding, row._vec),
+          }))
+          .sort((a, b) => b.similarity - a.similarity)
+          .slice(0, topK);
+      }
+
       const vec = `[${queryEmbedding.join(',')}]`;
       let lastError = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {

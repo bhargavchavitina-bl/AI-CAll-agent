@@ -133,28 +133,20 @@ export async function retrieveKnowledge({
     );
     rawMatches = combined.slice(0, resolvedTopK);
   } else {
-    let rows = [];
-    if (targetIssueType) {
-      rows = await resolvedStore.similaritySearch({
-        queryEmbedding,
-        topK: resolvedTopK,
-        filter: { issue_type: targetIssueType },
-      });
-    }
+    // Single Supabase RPC round-trip; fetch extra candidates and boost matching issue_type in memory.
+    const candidateLimit = targetIssueType ? Math.max(resolvedTopK * 2, 6) : resolvedTopK;
+    const rows = await resolvedStore.similaritySearch({
+      queryEmbedding,
+      topK: candidateLimit,
+      filter: {},
+    });
 
-    if (rows.length < resolvedTopK) {
-      const broadRows = await resolvedStore.similaritySearch({
-        queryEmbedding,
-        topK: resolvedTopK,
-        filter: {},
+    if (targetIssueType && rows.length > 0) {
+      rows.sort((a, b) => {
+        const aBoost = a.metadata?.issue_type === targetIssueType ? 0.08 : 0;
+        const bBoost = b.metadata?.issue_type === targetIssueType ? 0.08 : 0;
+        return (b.similarity + bBoost) - (a.similarity + aBoost);
       });
-      const seen = new Set(rows.map((r) => r.id));
-      for (const row of broadRows) {
-        if (!seen.has(row.id)) {
-          seen.add(row.id);
-          rows.push(row);
-        }
-      }
     }
 
     rawMatches = rows.slice(0, resolvedTopK);

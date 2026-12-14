@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LiveKitRoom,
   RoomAudioRenderer,
+  useIsSpeaking,
   useLocalParticipant,
   useRoomContext,
   useVoiceAssistant,
 } from '@livekit/components-react';
 import { RoomEvent } from 'livekit-client';
+import logoUrl from '../assets/logo.svg';
 
 const AGENT_STATE_LABELS = {
   disconnected: 'Disconnected',
@@ -14,13 +16,48 @@ const AGENT_STATE_LABELS = {
   initializing: 'Starting assistant...',
   listening: 'Listening to you',
   thinking: 'Thinking...',
-  speaking: 'Agent speaking',
+  speaking: 'Speaking...',
 };
 
-function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
+export function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
   const room = useRoomContext();
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant();
   const { state: agentState } = useVoiceAssistant();
+  const isUserSpeaking = useIsSpeaking(localParticipant);
+
+  const [optimisticThinking, setOptimisticThinking] = useState(false);
+  const prevUserSpeakingRef = useRef(false);
+  const prevAgentStateRef = useRef(agentState);
+
+  useEffect(() => {
+    const wasSpeaking = prevUserSpeakingRef.current;
+    prevUserSpeakingRef.current = isUserSpeaking;
+
+    if (isUserSpeaking) {
+      setOptimisticThinking(false);
+      return;
+    }
+
+    // User just stopped speaking -> immediately show "Thinking..." before server round-trip
+    if (wasSpeaking && !isUserSpeaking && agentState !== 'speaking') {
+      setOptimisticThinking(true);
+    }
+  }, [isUserSpeaking, agentState]);
+
+  useEffect(() => {
+    const prevState = prevAgentStateRef.current;
+    prevAgentStateRef.current = agentState;
+
+    if (agentState === 'speaking' || (prevState === 'thinking' && agentState === 'listening')) {
+      setOptimisticThinking(false);
+    }
+  }, [agentState]);
+
+  useEffect(() => {
+    if (!optimisticThinking) return undefined;
+    const timeout = setTimeout(() => setOptimisticThinking(false), 8000);
+    return () => clearTimeout(timeout);
+  }, [optimisticThinking]);
 
   useEffect(() => {
     if (!room) return undefined;
@@ -30,10 +67,14 @@ function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
         const text = new TextDecoder().decode(payload);
         const msg = JSON.parse(text);
         if (msg?.type === 'transcript' && msg.text) {
+          if (msg.role === 'agent') {
+            setOptimisticThinking(false);
+          }
           onTranscriptEntry({
             id: `${msg.role}-${msg.timestamp || Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             role: msg.role,
             text: msg.text,
+            isFinal: msg.isFinal !== undefined ? Boolean(msg.isFinal) : true,
             sources: msg.sources || [],
             timestamp: msg.timestamp || Date.now(),
           });
@@ -54,14 +95,33 @@ function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
     await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
   }, [localParticipant, isMicrophoneEnabled]);
 
-  const stateLabel = AGENT_STATE_LABELS[agentState] || 'Connected';
-  const isSpeaking = agentState === 'speaking';
+  let effectiveState = agentState;
+  if (agentState === 'speaking') {
+    effectiveState = 'speaking';
+  } else if (isUserSpeaking) {
+    effectiveState = 'listening';
+  } else if (optimisticThinking || agentState === 'thinking') {
+    effectiveState = 'thinking';
+  }
+
+  const stateLabel =
+    effectiveState === 'listening' && isUserSpeaking
+      ? 'Listening (speaking...)'
+      : AGENT_STATE_LABELS[effectiveState] || 'Connected';
+  const isSpeaking = effectiveState === 'speaking';
+  const isThinking = effectiveState === 'thinking';
 
   return (
     <div className="call-controls">
       <div className="call-status">
         <span
-          className={`status-dot ${isSpeaking ? 'status-dot--speaking' : 'status-dot--active'}`}
+          className={`status-dot ${
+            isSpeaking
+              ? 'status-dot--speaking'
+              : isThinking
+                ? 'status-dot--thinking'
+                : 'status-dot--active'
+          }`}
           aria-hidden="true"
         />
         <span className="status-label" data-testid="agent-state">
@@ -104,12 +164,15 @@ export default function CallPanel({
     return (
       <section className="call-panel">
         <div className="call-panel__idle">
-          <div>
-            <h2>Voice Support Desk</h2>
-            <p>
-              Ask about mobile internet troubleshooting, plans, billing, or create a network support
-              ticket.
-            </p>
+          <div className="call-panel__intro">
+            <img src={logoUrl} alt="AI Calling Agent logo" className="start-logo" />
+            <div>
+              <h2>AI Calling Agent</h2>
+              <p>
+                Ask about mobile internet troubleshooting, prepaid plans, billing, or create a
+                support ticket.
+              </p>
+            </div>
           </div>
           <button
             type="button"

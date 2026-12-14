@@ -1,7 +1,7 @@
 {
-  "name": "indian-telecom-voice-agent",
+  "name": "ai-calling-agent",
   "version": "1.0.0",
-  "description": "Real-time AI voice calling agent for Indian telecom customer support using LiveKit, Groq/LangChain.js, and Supabase pgvector",
+  "description": "AI Calling Agent — real-time voice support using LiveKit, Groq/LangChain.js, and Supabase pgvector",
   "type": "module",
   "private": true,
   "scripts": {

@@ -13,7 +13,7 @@ export default defineAgent({
     proc.userData.vad = await silero.VAD.load();
     try {
       await createEmbeddingsAdapter().embedQuery('mobile internet plans warmup');
-      await getVectorStore().checkConnection();
+      await getVectorStore().warmIndex();
     } catch (err) {
       logger.warn({ err }, 'Prewarm auxiliary warmup failed; will lazy-load on first query');
     }

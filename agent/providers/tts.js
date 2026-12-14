@@ -15,6 +15,7 @@ export function createOrderedTTSQueue({
   const slots = [];
   let nextPlayIndex = 0;
   let playing = false;
+  let failed = false;
   let firstByteRecorded = false;
   let queueResolve = null;
   let queueReject = null;
@@ -26,13 +27,13 @@ export function createOrderedTTSQueue({
   });
 
   function maybeResolve() {
-    if (finishedEnqueue && !playing && nextPlayIndex >= slots.length) {
+    if (finishedEnqueue && !playing && !failed && nextPlayIndex >= slots.length) {
       queueResolve();
     }
   }
 
   async function drainPlayback() {
-    if (playing) return;
+    if (playing || failed) return;
     playing = true;
     try {
       while (nextPlayIndex < slots.length) {
@@ -61,10 +62,11 @@ export function createOrderedTTSQueue({
       }
       maybeResolve();
     } catch (err) {
+      failed = true;
       queueReject(err);
     } finally {
       playing = false;
-      if (nextPlayIndex < slots.length && slots[nextPlayIndex]?.ready && !signal?.aborted) {
+      if (!failed && nextPlayIndex < slots.length && slots[nextPlayIndex]?.ready && !signal?.aborted) {
         void drainPlayback();
       } else {
         maybeResolve();
