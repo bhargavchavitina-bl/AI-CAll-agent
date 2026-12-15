@@ -36,6 +36,7 @@ Real-time browser-to-AI voice customer-support agent built with React, Express, 
    - `TURN_END_SILENCE_MS=500` — VAD end-of-turn silence threshold in milliseconds.
    - `LATENCY_DEBUG=false` — When `false`, logs one summary line per turn; when `true`, logs per-stage milestones.
    - `LLM_MODEL` — Active voice LLM model (falls back to `GROQ_MODEL` / `XAI_MODEL`).
+   - `TTS_SPEED=1.0` — Speech rate multiplier for TTS models that support it (`0.7`–`1.2`, passed as `modelOptions.speed` for Cartesia Sonic-3).
    - `RETRIEVAL_TOP_K=3` — Number of knowledge chunks retrieved per query.
    - `ADMIN_API_KEY` — Minimum 32-character secret required in the `x-admin-key` header for `/api/calls*` routes (never exposed in `client/`).
    - `CALL_HOURS_START=09:00`, `CALL_HOURS_END=20:00`, `CALL_TIMEZONE=Asia/Kolkata` — Server-enforced outbound SIP calling window.
@@ -108,7 +109,9 @@ Every voice turn logs an `INFO` JSON summary with a unique `turnId`:
 ## Deployment Region & Keeping the Worker Awake
 
 - **Region:** Deploy the Express API server (`server/`) and the long-lived LiveKit voice worker (`agent/worker.js`) in **India (Mumbai/Hyderabad)** or **Singapore** to match the LiveKit Cloud project region (`India South`) and minimize audio/RPC round-trips.
-- **Keep the worker awake:** Do not host `agent/worker.js` on a sleeping free-tier instance or serverless platform (Vercel). Cold starts add several seconds to the first response. Run it as a persistent process with `pm2` or a container restart policy:
+- **Keep the worker & server awake (avoid cold starts):**
+  - If hosting the Express API on a sleeping free-tier host (where cold requests exceed 5 seconds), either schedule an external monitor (e.g., UptimeRobot or cron) to ping `GET /api/health` every 10 minutes or use an always-on instance.
+  - Do not host `agent/worker.js` on a sleeping free-tier instance or serverless platform (Vercel). Cold starts add several seconds to the first response. Run it as a persistent process with `pm2` or a container restart policy:
   ```bash
   # Example with pm2
   pm2 start server/index.js --name ai-calling-agent-api

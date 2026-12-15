@@ -27,6 +27,14 @@ beforeEach(() => {
   mockAgentState = 'listening';
   window.sessionStorage.clear();
   vi.useRealTimers();
+  Object.defineProperty(global.navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: vi.fn().mockResolvedValue({
+        getTracks: () => [{ stop: vi.fn() }],
+      }),
+    },
+  });
   global.fetch = vi.fn().mockResolvedValue({
     ok: true,
     status: 200,
@@ -437,5 +445,68 @@ describe('API client & health status indicator', () => {
     });
     expect(healthEl.querySelector('.health-dot--offline')).not.toBeNull();
     expect(healthEl.getAttribute('title')).toMatch(/Cannot reach the server/i);
+  });
+
+  it('times out POST /api/token at 8s cleanly and shows Connecting... + 10s deadline Retry button on TestAgentPage', async () => {
+    vi.useFakeTimers();
+
+    // Test 8s fetch timeout inside apiFetch
+    global.fetch = vi.fn((_url, options = {}) => {
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'));
+        });
+      });
+    });
+
+    const timeoutPromise = apiFetch('/api/token', {
+      baseUrl: 'https://api.example.com',
+      timeoutMs: 8000,
+    });
+    const assertion = expect(timeoutPromise).rejects.toMatchObject({
+      kind: 'timeout',
+      message: 'Timed out waiting for the server to mint a call token. Please retry.',
+    });
+    await vi.advanceTimersByTimeAsync(8100);
+    await assertion;
+
+    // Test 10s connection deadline while waiting for agent to join + Retry button
+    let tokenAttempts = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/api/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      }
+      tokenAttempts += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          token: 'jwt-part1.jwt-part2.jwt-part3',
+          url: 'wss://example.livekit.cloud',
+          roomName: `room-${tokenAttempts}`,
+          requestId: 'req-1',
+        }),
+      };
+    });
+
+    renderApp('/test');
+    fireEvent.click(screen.getByRole('button', { name: /start call/i }));
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('agent-state')).toHaveTextContent('Connecting...');
+    });
+
+    // Advance past 10s agent-join deadline
+    await vi.advanceTimersByTimeAsync(10100);
+    await vi.waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/more than 10 seconds/i);
+    });
+    const retryBtn = screen.getByRole('button', { name: /retry/i });
+    fireEvent.click(retryBtn);
+
+    await vi.waitFor(() => {
+      expect(tokenAttempts).toBe(2);
+    });
+    vi.useRealTimers();
   });
 });

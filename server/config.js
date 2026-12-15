@@ -77,6 +77,11 @@ const envSchema = z.object({
   TTS_PROVIDER: z.enum(['livekit', 'cartesia', 'elevenlabs', 'openai']).default('livekit'),
   TTS_API_KEY: optionalString,
   TTS_VOICE_ID: z.string().trim().min(1).default('cartesia/sonic-3:9626c31c-bec5-4cca-baa8-f8ba9e84c8bc'),
+  TTS_SPEED: z.coerce
+    .number()
+    .min(0.7, 'TTS_SPEED must be between 0.7 and 1.2')
+    .max(1.2, 'TTS_SPEED must be between 0.7 and 1.2')
+    .default(1.0),
 
   EMBEDDING_PROVIDER: z.enum(['local', 'openai', 'huggingface']).default('local'),
   EMBEDDING_API_KEY: optionalString,
@@ -204,6 +209,7 @@ export function loadConfig(env = process.env) {
       provider: data.TTS_PROVIDER,
       apiKey: data.TTS_API_KEY,
       voiceId: data.TTS_VOICE_ID,
+      speed: data.TTS_SPEED,
     }),
     embeddings: Object.freeze({
       provider: data.EMBEDDING_PROVIDER,

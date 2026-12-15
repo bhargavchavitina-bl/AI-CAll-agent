@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildTTSModelOptions, createTTSProvider } from '../agent/providers/tts.js';
 import { loadConfig } from '../server/config.js';
 import { createTurnLatencyTracker } from '../agent/latency.js';
 import { createStreamingTurnPipeline } from '../agent/pipeline.js';
@@ -51,6 +52,25 @@ describe('Phase 1 config flags', () => {
       CORS_ORIGIN: ' https://app.vercel.app/ , http://localhost:5173 ',
     });
     expect(multiCors.corsOrigins).toEqual(['https://app.vercel.app', 'http://localhost:5173']);
+  });
+
+  it('validates TTS_SPEED within [0.7, 1.2] and passes speed to LiveKit Cartesia TTS', () => {
+    const def = loadConfig(baseEnv);
+    expect(def.tts.speed).toBe(1.0);
+
+    const slower = loadConfig({ ...baseEnv, TTS_SPEED: '0.9' });
+    expect(slower.tts.speed).toBe(0.9);
+
+    expect(() => loadConfig({ ...baseEnv, TTS_SPEED: '0.6' })).toThrow(/TTS_SPEED/);
+    expect(() => loadConfig({ ...baseEnv, TTS_SPEED: '1.3' })).toThrow(/TTS_SPEED/);
+
+    expect(buildTTSModelOptions('cartesia/sonic-3', 0.9)).toEqual({ speed: 0.9 });
+    expect(buildTTSModelOptions('inworld/inworld-tts-1', 0.9)).toEqual({ speaking_rate: 0.9 });
+    expect(buildTTSModelOptions('deepgram/aura-2', 0.9)).toBeUndefined();
+
+    const tts = createTTSProvider(slower);
+    expect(tts.speed).toBe(0.9);
+    expect(tts.modelOptions).toEqual({ speed: 0.9 });
   });
 });
 

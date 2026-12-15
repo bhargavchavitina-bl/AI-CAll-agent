@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { createClient } from '@supabase/supabase-js';
 import cors from 'cors';
 import express from 'express';
@@ -24,6 +25,28 @@ function getPackageVersion() {
   } catch {
     return '1.0.0';
   }
+}
+
+function gzipCompressionMiddleware(req, res, next) {
+  const acceptEncoding = String(req.get('accept-encoding') || '');
+  if (!/\bgzip\b/i.test(acceptEncoding)) {
+    return next();
+  }
+
+  const originalJson = res.json.bind(res);
+  res.json = (body) => {
+    const raw = JSON.stringify(body);
+    if (Buffer.byteLength(raw, 'utf8') < 256) {
+      return originalJson(body);
+    }
+    const compressed = gzipSync(raw);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.removeHeader('Content-Length');
+    return res.send(compressed);
+  };
+  return next();
 }
 
 export function createApp({
@@ -56,6 +79,7 @@ export function createApp({
 
   app.disable('x-powered-by');
   app.use(helmet());
+  app.use(gzipCompressionMiddleware);
   app.use(
     cors((req, callback) => {
       const rawOrigin = req.get('Origin');
@@ -87,7 +111,7 @@ export function createApp({
         return callback(null, {
           origin: true,
           methods: ['GET', 'POST', 'OPTIONS'],
-          allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key'],
+          allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key', 'x-request-id'],
         });
       }
 
@@ -115,7 +139,7 @@ export function createApp({
   app.use('/api', globalLimiter);
 
   app.use('/api/health', createHealthRouter({ version: getPackageVersion(), vectorStore: resolvedVectorStore }));
-  app.use('/api/token', createTokenRouter({ config }));
+  app.use('/api/token', createTokenRouter({ config, log }));
   app.use('/api/tickets', createTicketsRouter({ supabaseClient: resolvedSupabase }));
   app.use(
     '/api/calls',
@@ -141,10 +165,12 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   const config = getConfig();
   const app = createApp({ config });
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     logger.info(
       { port: config.port, corsOrigins: config.corsOrigins || [config.corsOrigin] },
       'Express API server listening'
     );
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 }

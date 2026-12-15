@@ -7,8 +7,17 @@ import {
   useRoomContext,
   useVoiceAssistant,
 } from '@livekit/components-react';
-import { RoomEvent } from 'livekit-client';
+import { ParticipantKind, RoomEvent } from 'livekit-client';
 import logoUrl from '../assets/logo.svg';
+
+function isAgentParticipant(participant) {
+  if (!participant) return false;
+  return Boolean(
+    participant.isAgent ||
+      (ParticipantKind?.AGENT !== undefined && participant.kind === ParticipantKind.AGENT) ||
+      String(participant.identity || '').startsWith('agent-')
+  );
+}
 
 const AGENT_STATE_LABELS = {
   disconnected: 'Disconnected',
@@ -19,7 +28,12 @@ const AGENT_STATE_LABELS = {
   speaking: 'Speaking...',
 };
 
-export function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
+export function ActiveCallControls({
+  onTranscriptEntry,
+  onEndCall,
+  onAgentJoined,
+  isWaitingForAgent = false,
+}) {
   const room = useRoomContext();
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant();
   const { state: agentState } = useVoiceAssistant();
@@ -90,13 +104,35 @@ export function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
     };
   }, [room, onTranscriptEntry]);
 
+  useEffect(() => {
+    if (!room || !onAgentJoined) return undefined;
+
+    const participants = room.remoteParticipants ? Array.from(room.remoteParticipants.values()) : [];
+    if (participants.some(isAgentParticipant)) {
+      onAgentJoined();
+    }
+
+    const handleParticipantConnected = (participant) => {
+      if (isAgentParticipant(participant)) {
+        onAgentJoined();
+      }
+    };
+
+    room.on(RoomEvent.ParticipantConnected, handleParticipantConnected);
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, handleParticipantConnected);
+    };
+  }, [room, onAgentJoined]);
+
   const toggleMic = useCallback(async () => {
     if (!localParticipant) return;
     await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
   }, [localParticipant, isMicrophoneEnabled]);
 
   let effectiveState = agentState;
-  if (agentState === 'speaking') {
+  if (isWaitingForAgent) {
+    effectiveState = 'connecting';
+  } else if (agentState === 'speaking') {
     effectiveState = 'speaking';
   } else if (isUserSpeaking) {
     effectiveState = 'listening';
@@ -154,8 +190,11 @@ export function ActiveCallControls({ onTranscriptEntry, onEndCall }) {
 export default function CallPanel({
   session,
   isConnecting,
+  isWaitingForAgent = false,
   onStartCall,
   onEndCall,
+  onRoomConnected,
+  onAgentJoined,
   onTranscriptEntry,
   onMediaError,
   onConnectionError,
@@ -195,6 +234,7 @@ export default function CallPanel({
         connect={true}
         audio={true}
         video={false}
+        onConnected={onRoomConnected}
         onDisconnected={() => onEndCall('Call disconnected.')}
         onError={(err) => onConnectionError(err?.message || 'LiveKit connection error')}
         onMediaDeviceFailure={(failure) =>
@@ -207,6 +247,8 @@ export default function CallPanel({
         <ActiveCallControls
           onTranscriptEntry={onTranscriptEntry}
           onEndCall={() => onEndCall()}
+          onAgentJoined={onAgentJoined}
+          isWaitingForAgent={isWaitingForAgent}
         />
       </LiveKitRoom>
     </section>

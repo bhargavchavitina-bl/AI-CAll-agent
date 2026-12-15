@@ -1,5 +1,22 @@
-import { inference } from '@livekit/agents';
+import { inference, initializeLogger } from '@livekit/agents';
 import { getConfig } from '../../server/config.js';
+import { logger } from '../../server/lib/logger.js';
+
+export function buildTTSModelOptions(model, speed) {
+  if (typeof speed !== 'number' || Number.isNaN(speed)) return undefined;
+  const normalizedModel = String(model || '').toLowerCase();
+  if (
+    normalizedModel.startsWith('cartesia/') ||
+    normalizedModel.startsWith('xai/') ||
+    normalizedModel.startsWith('fishaudio/')
+  ) {
+    return { speed };
+  }
+  if (normalizedModel.startsWith('inworld/')) {
+    return { speaking_rate: speed };
+  }
+  return undefined;
+}
 
 /**
  * Ordered TTS synthesis & playback queue.
@@ -119,17 +136,33 @@ export function createTTSProvider(overrideConfig) {
   const ttsCfg = cfg.tts;
 
   if (ttsCfg.provider === 'livekit') {
+    if (!globalThis[Symbol.for('@livekit/agents:logger')]) {
+      initializeLogger({ pretty: false, level: cfg.logLevel || 'info' });
+    }
     const [model, voice] = inference.parseTTSModelString(ttsCfg.voiceId);
+    const speed = ttsCfg.speed ?? 1.0;
+    const modelOptions = buildTTSModelOptions(model, speed);
+
+    if (!modelOptions && speed !== 1.0) {
+      logger.warn(
+        { model, speed },
+        'Configured LiveKit Inference TTS model has no documented speed parameter; ignoring TTS_SPEED'
+      );
+    }
+
     const instance = new inference.TTS({
       model,
       voice,
       apiKey: cfg.livekit.apiKey,
       apiSecret: cfg.livekit.apiSecret,
+      ...(modelOptions ? { modelOptions } : {}),
     });
     return {
       provider: 'livekit',
       model,
       voice,
+      speed,
+      modelOptions: modelOptions || null,
       instance,
     };
   }

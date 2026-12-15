@@ -1,16 +1,32 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import CallPanel from '../components/CallPanel.jsx';
 import Transcript from '../components/Transcript.jsx';
 import { fetchLiveKitToken } from '../lib/api.js';
 
+const CONNECTION_DEADLINE_MS = 10000;
+
 export default function TestAgentPage() {
   const [session, setSession] = useState(null);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [agentJoined, setAgentJoined] = useState(false);
   const [error, setError] = useState('');
   const [entries, setEntries] = useState([]);
+  const timingRef = useRef(null);
+  const deadlineTimerRef = useRef(null);
+
+  const clearDeadlineTimer = useCallback(() => {
+    if (deadlineTimerRef.current !== null) {
+      clearTimeout(deadlineTimerRef.current);
+      deadlineTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearDeadlineTimer(), [clearDeadlineTimer]);
 
   const handleStartCall = useCallback(async () => {
+    clearDeadlineTimer();
     setError('');
+    setAgentJoined(false);
     setIsConnecting(true);
 
     try {
@@ -26,24 +42,112 @@ export default function TestAgentPage() {
       return;
     }
 
+    const requestId = globalThis.crypto?.randomUUID
+      ? globalThis.crypto.randomUUID()
+      : `req-${Date.now()}`;
+    const tokenStartAt = performance.now();
+
+    deadlineTimerRef.current = setTimeout(() => {
+      deadlineTimerRef.current = null;
+      const t = timingRef.current;
+      if (t && !t.logged) {
+        t.logged = true;
+        console.info('[CallTiming]', {
+          requestId: t.requestId,
+          token_request_ms: t.token_request_ms,
+          livekit_connect_ms: t.livekit_connect_ms,
+          agent_joined_ms: null,
+          timedOut: true,
+        });
+      }
+      setSession(null);
+      setIsConnecting(false);
+      setAgentJoined(false);
+      setError('Connection took more than 10 seconds waiting for the agent. Please retry.');
+    }, CONNECTION_DEADLINE_MS);
+
     try {
-      const tokenData = await fetchLiveKitToken();
+      const tokenData = await fetchLiveKitToken({ requestId, timeoutMs: 8000 });
+      const tokenReceivedAt = performance.now();
+      timingRef.current = {
+        requestId: tokenData.requestId || requestId,
+        token_request_ms: Math.round(tokenReceivedAt - tokenStartAt),
+        tokenReceivedAt,
+        roomConnectedAt: null,
+        livekit_connect_ms: null,
+        agent_joined_ms: null,
+        logged: false,
+      };
       setEntries([]);
       setSession(tokenData);
     } catch (err) {
-      setError(err.message || 'Unable to start call: token request failed.');
-    } finally {
+      clearDeadlineTimer();
       setIsConnecting(false);
+      setError(err.message || 'Unable to start call: token request failed.');
     }
+  }, [clearDeadlineTimer]);
+
+  const handleRoomConnected = useCallback(() => {
+    const t = timingRef.current;
+    if (!t || t.roomConnectedAt !== null) return;
+    const now = performance.now();
+    t.roomConnectedAt = now;
+    t.livekit_connect_ms = Math.round(now - t.tokenReceivedAt);
   }, []);
 
-  const handleEndCall = useCallback((disconnectReason) => {
-    setSession(null);
+  const handleAgentJoined = useCallback(() => {
+    clearDeadlineTimer();
     setIsConnecting(false);
-    if (typeof disconnectReason === 'string' && disconnectReason) {
-      setError(disconnectReason);
+    setAgentJoined(true);
+
+    const t = timingRef.current;
+    if (!t || t.logged) return;
+    const now = performance.now();
+    const baseAt = t.roomConnectedAt ?? t.tokenReceivedAt;
+    if (t.livekit_connect_ms === null) {
+      t.livekit_connect_ms = 0;
     }
-  }, []);
+    t.agent_joined_ms = Math.round(now - baseAt);
+    t.logged = true;
+    console.info('[CallTiming]', {
+      requestId: t.requestId,
+      token_request_ms: t.token_request_ms,
+      livekit_connect_ms: t.livekit_connect_ms,
+      agent_joined_ms: t.agent_joined_ms,
+    });
+  }, [clearDeadlineTimer]);
+
+  const handleEndCall = useCallback(
+    (disconnectReason) => {
+      clearDeadlineTimer();
+      const t = timingRef.current;
+      if (t && !t.logged) {
+        t.logged = true;
+        console.info('[CallTiming]', {
+          requestId: t.requestId,
+          token_request_ms: t.token_request_ms,
+          livekit_connect_ms: t.livekit_connect_ms,
+          agent_joined_ms: t.agent_joined_ms,
+        });
+      }
+      setSession(null);
+      setIsConnecting(false);
+      setAgentJoined(false);
+      if (typeof disconnectReason === 'string' && disconnectReason) {
+        setError(disconnectReason);
+      }
+    },
+    [clearDeadlineTimer]
+  );
+
+  const handleConnectionError = useCallback(
+    (msg) => {
+      clearDeadlineTimer();
+      setIsConnecting(false);
+      setError(msg);
+    },
+    [clearDeadlineTimer]
+  );
 
   const handleTranscriptEntry = useCallback((entry) => {
     setEntries((prev) => {
@@ -78,25 +182,39 @@ export default function TestAgentPage() {
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
-          <button
-            type="button"
-            className="error-banner__close"
-            onClick={() => setError('')}
-            aria-label="Dismiss error"
-          >
-            Dismiss
-          </button>
+          <div className="error-banner__actions">
+            {!session && (
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={handleStartCall}
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              className="error-banner__close"
+              onClick={() => setError('')}
+              aria-label="Dismiss error"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
       <CallPanel
         session={session}
         isConnecting={isConnecting}
+        isWaitingForAgent={Boolean(session) && !agentJoined}
         onStartCall={handleStartCall}
         onEndCall={handleEndCall}
+        onRoomConnected={handleRoomConnected}
+        onAgentJoined={handleAgentJoined}
         onTranscriptEntry={handleTranscriptEntry}
-        onMediaError={setError}
-        onConnectionError={setError}
+        onMediaError={handleConnectionError}
+        onConnectionError={handleConnectionError}
       />
 
       <Transcript entries={entries} />

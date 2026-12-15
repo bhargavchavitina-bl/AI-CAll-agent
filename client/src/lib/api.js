@@ -90,6 +90,7 @@ export async function apiFetch(
     headers = {},
     baseUrl = API_BASE_URL,
     requireBaseUrl = false,
+    timeoutMs = 0,
   } = {}
 ) {
   const normalizedBase = String(baseUrl || '')
@@ -109,6 +110,10 @@ export async function apiFetch(
   const url = normalizedBase ? `${normalizedBase}${cleanPath}` : cleanPath;
   const key = admin ? (adminKey || getStoredAdminKey() || '').trim() : '';
 
+  const controller = timeoutMs > 0 ? new AbortController() : null;
+  const timeoutId =
+    controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   let response;
   try {
     response = await fetch(url, {
@@ -119,13 +124,24 @@ export async function apiFetch(
         ...headers,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError({
+        kind: 'timeout',
+        message: 'Timed out waiting for the server to mint a call token. Please retry.',
+      });
+    }
     const host = extractHostForDisplay(normalizedBase);
     throw new ApiError({
       kind: 'network',
       message: `Cannot reach the server at ${host}. Check that the backend is running and that CORS_ORIGIN includes this site.`,
     });
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 
   const payload = await response.json().catch(() => null);
@@ -180,9 +196,13 @@ export async function apiFetch(
 /**
  * Requests a 1-hour LiveKit room join token from the Express backend.
  */
-export async function fetchLiveKitToken({ identity, roomName } = {}) {
+export async function fetchLiveKitToken({ identity, roomName, requestId, timeoutMs = 8000 } = {}) {
   return apiFetch('/api/token', {
     method: 'POST',
+    timeoutMs,
+    headers: {
+      ...(requestId ? { 'x-request-id': requestId } : {}),
+    },
     body: {
       ...(identity ? { identity } : {}),
       ...(roomName ? { roomName } : {}),

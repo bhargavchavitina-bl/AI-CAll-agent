@@ -11,12 +11,18 @@ import { createVoiceSessionPipeline } from './pipeline.js';
 export default defineAgent({
   prewarm: async (proc) => {
     logger.info('Prewarming Silero VAD, local embeddings, and Supabase connection');
-    proc.userData.vad = await silero.VAD.load();
-    try {
-      await createEmbeddingsAdapter().embedQuery('mobile internet plans warmup');
-      await getVectorStore().warmIndex();
-    } catch (err) {
-      logger.warn({ err }, 'Prewarm auxiliary warmup failed; will lazy-load on first query');
+    const [vadResult, embedResult, indexResult] = await Promise.allSettled([
+      silero.VAD.load(),
+      createEmbeddingsAdapter().embedQuery('mobile internet plans warmup'),
+      getVectorStore().warmIndex(),
+    ]);
+    if (vadResult.status === 'fulfilled') {
+      proc.userData.vad = vadResult.value;
+    } else {
+      logger.warn({ err: vadResult.reason }, 'Prewarm Silero VAD failed; will lazy-load on call');
+    }
+    if (embedResult.status === 'rejected' || indexResult.status === 'rejected') {
+      logger.warn('Prewarm auxiliary warmup failed; will lazy-load on first query');
     }
   },
 
@@ -76,7 +82,7 @@ if (isMain) {
       apiKey: config.livekit.apiKey,
       apiSecret: config.livekit.apiSecret,
       logLevel: config.logLevel,
-      numIdleProcesses: 1,
+      numIdleProcesses: 2,
     })
   );
 }

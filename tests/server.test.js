@@ -84,25 +84,30 @@ describe('Express API routes', () => {
   });
 
   it('POST /api/token mints a 1-hour LiveKit JWT and enforces multi-origin CORS allow/block rules', async () => {
+    const logs = [];
     const app = createApp({
       config: testConfig,
       supabaseClient: mockSupabase,
       vectorStore: mockVectorStore,
-      log: noopLogger,
+      log: { info: (obj, msg) => logs.push({ obj, msg }), warn: () => {}, error: () => {} },
     });
 
     const res = await request(app)
       .post('/api/token')
       .set('Origin', VERCEL_ORIGIN)
+      .set('x-request-id', 'req-trace-123')
       .send({ identity: 'customer_1', roomName: 'support_room_1' });
 
     expect(res.status).toBe(200);
     expect(res.headers['access-control-allow-origin']).toBe(VERCEL_ORIGIN);
+    expect(res.headers['x-request-id']).toBe('req-trace-123');
+    expect(res.body.requestId).toBe('req-trace-123');
     expect(res.body.token).toBeTypeOf('string');
     expect(res.body.token.split('.')).toHaveLength(3);
     expect(res.body.url).toBe('wss://example.livekit.cloud');
     expect(res.body.roomName).toBe('support_room_1');
     expect(res.body.expiresIn).toBe(3600);
+    expect(logs.some((l) => l.obj?.requestId === 'req-trace-123' && typeof l.obj?.token_request_ms === 'number')).toBe(true);
 
     // Unlisted origin is blocked cleanly
     const evilRes = await request(app)
@@ -184,5 +189,24 @@ describe('Express API routes', () => {
       .get('/api/tickets/11111111-1111-4111-8111-111111111111')
       .set('sec-fetch-site', 'same-origin');
     expect(sameOriginGet.status).toBe(200);
+  });
+
+  it('compresses JSON responses with gzip when Accept-Encoding includes gzip', async () => {
+    const app = createApp({
+      config: testConfig,
+      supabaseClient: mockSupabase,
+      vectorStore: mockVectorStore,
+      log: noopLogger,
+    });
+
+    const res = await request(app)
+      .post('/api/token')
+      .set('Origin', VERCEL_ORIGIN)
+      .set('Accept-Encoding', 'gzip')
+      .send({ identity: 'caller_gzip', roomName: 'room_gzip' });
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-encoding']).toBe('gzip');
+    expect(res.body.roomName).toBe('room_gzip');
   });
 });
