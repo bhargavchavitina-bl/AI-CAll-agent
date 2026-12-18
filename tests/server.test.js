@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { normalizeVercelApiUrl } from '../api/index.js';
 import { createApp } from '../server/index.js';
 
 const VERCEL_ORIGIN = 'https://ai-calling-agent-a9j13w170-bhargavchavitina-9815s-projects.vercel.app';
@@ -208,5 +209,14 @@ describe('Express API routes', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-encoding']).toBe('gzip');
     expect(res.body.roomName).toBe('room_gzip');
+  });
+
+  it('normalizes Vercel rewritten /api/index.js?__route=... URLs cleanly', () => {
+    expect(normalizeVercelApiUrl('/api/index.js?__route=health')).toBe('/api/health');
+    expect(normalizeVercelApiUrl('/api/index.js?__route=token')).toBe('/api/token');
+    expect(normalizeVercelApiUrl('/api/index.js?__route=calls%2Fabc&reveal=true')).toBe(
+      '/api/calls/abc?reveal=true'
+    );
+    expect(normalizeVercelApiUrl('/api/health')).toBe('/api/health');
   });
 });
