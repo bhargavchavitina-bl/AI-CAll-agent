@@ -171,7 +171,7 @@ export function createVoiceSessionPipeline({
     stt: stt.instance,
     llm: llmAdapter.livekitLLM,
     tts: tts.instance,
-    aecWarmupDuration: 3000,
+    aecWarmupDuration: 1500,
     turnHandling: {
       turnDetection: 'vad',
       endpointing: {
@@ -182,8 +182,8 @@ export function createVoiceSessionPipeline({
       interruption: {
         enabled: true,
         mode: 'vad',
-        minDuration: 600,
-        minWords: 2,
+        minDuration: 350,
+        minWords: 1,
       },
       preemptiveGeneration: {
         enabled: false,
@@ -203,6 +203,10 @@ export function createVoiceSessionPipeline({
   });
 
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (ev) => {
+    log.info(
+      { oldState: ev.oldState, newState: ev.newState },
+      'Voice session user state changed'
+    );
     if (ev.oldState === 'speaking' && ev.newState !== 'speaking') {
       const vadEndAt = performance.now();
       activeTracker = createTurnLatencyTracker({ vadEndAt, latencyDebug, log });
@@ -214,11 +218,26 @@ export function createVoiceSessionPipeline({
     bargeIn.setAgentSpeaking(ev.newState === 'speaking');
   });
 
+  session.on(voice.AgentSessionEventTypes.Error, (ev) => {
+    const errObj = ev?.error;
+    const message = errObj?.message || String(errObj || 'Voice pipeline error');
+    log.error(
+      { err: errObj, source: ev?.source?.label?.() || undefined },
+      'LiveKit AgentSession error'
+    );
+    void publishEvent({
+      type: 'error',
+      message: `Agent audio/pipeline error: ${message}`,
+      timestamp: Date.now(),
+    });
+  });
+
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (ev) => {
     const text = ev.transcript?.trim();
     if (!text) return;
 
     if (ev.isFinal) {
+      log.info({ textLength: text.length }, 'STT final user utterance received');
       ensureTracker().markSttFinal();
       callRecorder?.recordTurn({ speaker: 'customer', text });
     }

@@ -1,4 +1,8 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// Explicit VAD turn detection uses Silero VAD; skip preloading optional local-inference binary on unsupported hosts.
+process.env.LIVEKIT_AGENTS_PRELOAD_LOCAL_INFERENCE ??= '0';
+
 import { ServerOptions, cli, defineAgent } from '@livekit/agents';
 import * as silero from '@livekit/agents-plugin-silero';
 import { createEmbeddingsAdapter } from '../rag/embeddings.js';
@@ -8,11 +12,22 @@ import { logger } from '../server/lib/logger.js';
 import { buildInitialGreeting, createCallRecorder } from './callRecorder.js';
 import { createVoiceSessionPipeline } from './pipeline.js';
 
+function getVadOptions(config) {
+  const turnEndSilenceMs = config?.latency?.turnEndSilenceMs ?? 500;
+  return {
+    activationThreshold: 0.35,
+    minSpeechDuration: 50,
+    minSilenceDuration: Math.min(550, turnEndSilenceMs),
+    prefixPaddingDuration: 500,
+  };
+}
+
 export default defineAgent({
   prewarm: async (proc) => {
     logger.info('Prewarming Silero VAD, local embeddings, and Supabase connection');
+    const config = getConfig();
     const [vadResult, embedResult, indexResult] = await Promise.allSettled([
-      silero.VAD.load(),
+      silero.VAD.load(getVadOptions(config)),
       createEmbeddingsAdapter().embedQuery('mobile internet plans warmup'),
       getVectorStore().warmIndex(),
     ]);
@@ -36,13 +51,13 @@ export default defineAgent({
       config,
       log: logger,
     });
-    await callRecorder.startCall();
+    void callRecorder.startCall();
 
     ctx.addShutdownCallback(async () => {
       await callRecorder.endCall();
     });
 
-    const vad = ctx.proc.userData.vad || (await silero.VAD.load());
+    const vad = ctx.proc.userData.vad || (await silero.VAD.load(getVadOptions(config)));
     const { agent, session, providers } = createVoiceSessionPipeline({
       vad,
       config,
@@ -62,7 +77,7 @@ export default defineAgent({
     });
 
     await ctx.waitForParticipant();
-    await callRecorder.markConnected();
+    void callRecorder.markConnected();
 
     session.say(buildInitialGreeting(callRecorder.metadata), {
       allowInterruptions: true,
@@ -82,7 +97,7 @@ if (isMain) {
       apiKey: config.livekit.apiKey,
       apiSecret: config.livekit.apiSecret,
       logLevel: config.logLevel,
-      numIdleProcesses: 2,
+      numIdleProcesses: 1,
     })
   );
 }
